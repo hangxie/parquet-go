@@ -257,7 +257,7 @@ func TestParquetReader_SetSchemaHandlerFromJSON(t *testing.T) {
 	// We'll accept either success or a specific column-related error
 	if err != nil {
 		// Should be a column-related error, not a JSON parsing error
-		require.Contains(t, err.Error(), "Column not found")
+		require.Contains(t, err.Error(), "column not found")
 	} else {
 		// If it succeeds, the schema handler should be set
 		require.NotNil(t, pr.SchemaHandler)
@@ -1317,4 +1317,104 @@ func TestWideLocalReaderHandleLimit(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PARQUET_WIDE_HANDLE_TEST="+path)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+func TestReaderClosesColumnBuffersOnSchemaMismatch(t *testing.T) {
+	type stored struct {
+		A int64 `parquet:"name=a, type=INT64"`
+		B int64 `parquet:"name=b, type=INT64"`
+	}
+	type projected struct {
+		A int64 `parquet:"name=a, type=INT64"`
+		B int32 `parquet:"name=b, type=INT32"`
+	}
+	ctx := context.Background()
+	var data bytes.Buffer
+	w, err := writer.NewParquetWriterFromWriterWithContext(ctx, &data, new(stored))
+	require.NoError(t, err)
+	require.NoError(t, w.WriteWithContext(ctx, stored{1, 2}))
+	require.NoError(t, w.WriteStopWithContext(ctx))
+	for name, obj := range map[string]any{
+		"struct": new(projected),
+		"json":   `{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT64"},{"Tag":"name=b, type=INT32"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMockColumnBufferFileReader(data.Bytes())
+			_, err := NewParquetReaderWithContext(ctx, f, obj)
+			require.ErrorContains(t, err, "column b: physical type")
+			require.NotEmpty(t, f.clones)
+			for _, clone := range f.clones {
+				require.True(t, clone.closed, "constructor left a column handle open")
+			}
+			require.False(t, f.closed)
+		})
+	}
+	t.Run("close error", func(t *testing.T) {
+		_, err := NewParquetReaderWithContext(ctx, closeFailingReader{newMockColumnBufferFileReader(data.Bytes())}, new(projected))
+		require.ErrorContains(t, err, "column b: physical type")
+		require.ErrorContains(t, err, "mock close error")
+	})
+}
+
+// closeFailingReader hands out column handles whose Close fails.
+type closeFailingReader struct{ *mockColumnBufferFileReader }
+
+func (r closeFailingReader) Clone() (source.ParquetFileReader, error) {
+	clone, err := r.mockColumnBufferFileReader.Clone()
+	if err != nil {
+		return nil, err
+	}
+	return closeFailingReader{clone.(*mockColumnBufferFileReader)}, nil
+}
+
+func (r closeFailingReader) Close() error { return fmt.Errorf("mock close error") }
+
+func TestSetSchemaHandlerFromJSONReplacesBuffers(t *testing.T) {
+	type stored struct {
+		A int64 `parquet:"name=a, type=INT64"`
+		B int64 `parquet:"name=b, type=INT64"`
+	}
+	ctx := context.Background()
+	var data bytes.Buffer
+	w, err := writer.NewParquetWriterFromWriterWithContext(ctx, &data, new(stored))
+	require.NoError(t, err)
+	require.NoError(t, w.WriteWithContext(ctx, stored{1, 2}))
+	require.NoError(t, w.WriteStopWithContext(ctx))
+	f := newMockColumnBufferFileReader(data.Bytes())
+	pr, err := NewParquetReaderWithContext(ctx, f, `{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT64"},{"Tag":"name=b, type=INT64"}]}`)
+	require.NoError(t, err)
+	original, opened := pr.SchemaHandler, len(f.clones)
+
+	// A rejected schema leaves the reader as it was and closes what the attempt opened.
+	for _, rejected := range []string{
+		`{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT64"},{"Tag":"name=b, type=INT32"}]}`,
+		`not json`,
+	} {
+		require.Error(t, pr.SetSchemaHandlerFromJSON(rejected))
+		require.Same(t, original, pr.SchemaHandler)
+	}
+	require.Greater(t, len(f.clones), opened)
+	for i, clone := range f.clones {
+		require.Equal(t, i >= opened, clone.closed, "clone %d", i)
+	}
+	rows := make([]stored, 1)
+	require.NoError(t, pr.ReadWithContext(ctx, &rows))
+	require.Equal(t, []stored{{1, 2}}, rows)
+
+	// An accepted schema closes the buffers it replaces.
+	require.NoError(t, pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=b, type=INT64"}]}`))
+	require.Len(t, pr.ColumnBuffers, 1)
+	for _, clone := range f.clones[:opened] {
+		require.True(t, clone.closed)
+	}
+	require.NoError(t, pr.ReadStopWithContext(ctx))
+
+	// Close failures on replaced buffers are reported after the new schema is installed.
+	pr, err = NewParquetReaderWithContext(ctx, closeFailingReader{newMockColumnBufferFileReader(data.Bytes())}, new(stored))
+	require.NoError(t, err)
+	err = pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=b, type=INT64"}]}`)
+	require.ErrorContains(t, err, "schema replaced; close previous column buffers")
+	require.ErrorContains(t, err, "mock close error")
+	require.Len(t, pr.SchemaHandler.ValueColumns, 1)
+	require.Len(t, pr.ColumnBuffers, 1)
 }

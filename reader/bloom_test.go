@@ -464,14 +464,14 @@ func TestBloomFilterCheckRejectsWrongWidth(t *testing.T) {
 	require.ErrorContains(t, err, "is not a string or []byte")
 }
 
-func TestBloomFilterCheckUsesFileWidth(t *testing.T) {
+func TestBloomFilterCheckReorderedColumns(t *testing.T) {
 	type stored struct {
 		Code  string `parquet:"name=code, type=FIXED_LEN_BYTE_ARRAY, length=4, bloomfilter=true"`
 		Label string `parquet:"name=label, type=BYTE_ARRAY, convertedtype=UTF8"`
 	}
 	type declared struct {
-		Code  string `parquet:"name=code, type=FIXED_LEN_BYTE_ARRAY, length=8"`
 		Label string `parquet:"name=label, type=BYTE_ARRAY, convertedtype=UTF8"`
+		Code  string `parquet:"name=code, type=FIXED_LEN_BYTE_ARRAY, length=4"`
 	}
 	var buf bytes.Buffer
 	pw, err := writer.NewParquetWriterFromWriterWithContext(context.Background(), &buf, new(stored), writer.WithNP(1))
@@ -483,7 +483,7 @@ func TestBloomFilterCheckUsesFileWidth(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = pr.ReadStopWithContext(context.Background()) }()
 
-	// the filter was built from the file's 4-byte values, whatever width the destination declares
+	// Code is the first column in the file and the second field in the reader.
 	found, err := pr.BloomFilterCheckWithContext(context.Background(), "code", 0, "abcd")
 	require.NoError(t, err)
 	require.True(t, found)

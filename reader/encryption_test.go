@@ -885,14 +885,14 @@ func TestNewColumnBufferConfiguresPageDecryptor(t *testing.T) {
 		Footer: &parquet.FileMetaData{
 			Schema: []*parquet.SchemaElement{
 				{Name: "root", NumChildren: int32Ptr(1)},
-				{Name: "leaf", Type: parquet.TypePtr(parquet.Type_INT32), RepetitionType: parquet.FieldRepetitionTypePtr(parquet.FieldRepetitionType_REQUIRED)},
+				{Name: "leaf", Type: parquet.TypePtr(parquet.Type_INT64), RepetitionType: parquet.FieldRepetitionTypePtr(parquet.FieldRepetitionType_REQUIRED)},
 			},
 			RowGroups: []*parquet.RowGroup{
 				{
 					Columns: []*parquet.ColumnChunk{
 						{
 							MetaData: &parquet.ColumnMetaData{
-								Type:                  parquet.Type_INT32,
+								Type:                  parquet.Type_INT64,
 								PathInSchema:          []string{"leaf"},
 								Codec:                 parquet.CompressionCodec_UNCOMPRESSED,
 								DataPageOffset:        0,

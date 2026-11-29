@@ -326,13 +326,13 @@ func TestReadLegacyListElementGroup(t *testing.T) {
 
 	t.Run("typed_value_list", func(t *testing.T) {
 		_, err := NewParquetReaderWithContext(context.Background(), buffer.NewBufferReaderFromBytes(data), new(listWrapperRecord), WithNP(1))
-		require.ErrorContains(t, err, "Column not found")
+		require.ErrorContains(t, err, "column not found")
 	})
 
 	t.Run("typed_struct_list", func(t *testing.T) {
 		// The struct layer must not be skipped as a wrapper to fit the four-level destination.
 		_, err := NewParquetReaderWithContext(context.Background(), buffer.NewBufferReaderFromBytes(data), new(structList), WithNP(1))
-		require.ErrorContains(t, err, "Column not found")
+		require.ErrorContains(t, err, "column not found")
 	})
 
 	t.Run("mirrored_layout", func(t *testing.T) {

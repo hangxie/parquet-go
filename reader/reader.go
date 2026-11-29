@@ -2,6 +2,7 @@ package reader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -62,6 +63,7 @@ type ParquetReader struct {
 	defaultCtx         context.Context
 	ctx                context.Context
 	noColumnRowsRead   int64 // row cursor for a schema without columns
+	columnSchema       columnSchemaMapping
 	fileSchemaOnce     sync.Once
 	fileSchema         *schema.SchemaHandler // validated footer schema
 
@@ -105,69 +107,94 @@ func NewParquetReaderWithContext(ctx context.Context, pFile source.ParquetFileRe
 	}
 	res.ColumnBuffers = make(map[string]*ColumnBufferType)
 
-	if obj != nil {
-		if sa, ok := obj.(string); ok {
-			err = res.SetSchemaHandlerFromJSON(sa)
-			if err != nil {
-				return res, fmt.Errorf("set schema from JSON: %w", err)
-			}
-			return res, nil
-
-		} else if sa, ok := obj.([]*parquet.SchemaElement); ok {
-			if res.SchemaHandler, err = schema.NewSchemaHandlerFromSchemaListWithError(sa); err != nil {
-				return res, fmt.Errorf("build schema handler: %w", err)
-			}
-		} else {
-			if res.SchemaHandler, err = schema.NewSchemaHandlerFromStruct(obj); err != nil {
-				return res, fmt.Errorf("build schema handler: %w", err)
-			}
-
-			res.ObjType = reflect.TypeOf(obj).Elem()
-		}
-	} else {
-		res.SchemaHandler = res.fileSchemaHandler()
-	}
-
-	if err = res.validateColumnKeyPaths(); err != nil {
+	if err = res.initSchema(obj); err != nil {
 		return res, err
 	}
-	for _, pathStr := range res.SchemaHandler.ValueColumns {
-		if res.ColumnBuffers[pathStr], err = res.newColumnBuffer(pathStr); err != nil {
-			return res, fmt.Errorf("init column buffer for %s: %w", pathStr, err)
-		}
-	}
-
 	return res, nil
 }
 
-func (pr *ParquetReader) SetSchemaHandlerFromJSON(jsonSchema string) error {
+// initSchema builds the reader schema from obj and opens a column buffer for each of its leaves.
+func (pr *ParquetReader) initSchema(obj any) error {
+	var sh *schema.SchemaHandler
 	var err error
+	if obj != nil {
+		if sa, ok := obj.(string); ok {
+			err = pr.SetSchemaHandlerFromJSON(sa)
+			if err != nil {
+				return fmt.Errorf("set schema from JSON: %w", err)
+			}
+			return nil
+		} else if sa, ok := obj.([]*parquet.SchemaElement); ok {
+			if sh, err = schema.NewSchemaHandlerFromSchemaListWithError(sa); err != nil {
+				return fmt.Errorf("build schema handler: %w", err)
+			}
+		} else {
+			if sh, err = schema.NewSchemaHandlerFromStruct(obj); err != nil {
+				return fmt.Errorf("build schema handler: %w", err)
+			}
 
-	if pr.SchemaHandler, err = schema.NewSchemaHandlerFromJSON(jsonSchema); err != nil {
+			pr.ObjType = reflect.TypeOf(obj).Elem()
+		}
+	} else {
+		sh = pr.fileSchemaHandler()
+	}
+	return pr.useSchema(sh)
+}
+
+// SetSchemaHandlerFromJSON replaces the schema and column buffers, keeping the current ones on error unless only closing the old buffers failed.
+func (pr *ParquetReader) SetSchemaHandlerFromJSON(jsonSchema string) error {
+	sh, err := schema.NewSchemaHandlerFromJSON(jsonSchema)
+	if err != nil {
 		return fmt.Errorf("parse JSON schema: %w", err)
 	}
+	return pr.useSchema(sh)
+}
 
-	if err = pr.validateColumnKeyPaths(); err != nil {
+// useSchema installs sh and a buffer for each of its leaves only when every buffer opens.
+func (pr *ParquetReader) useSchema(sh *schema.SchemaHandler) error {
+	prevSchema, prevKeys, prevKeysFullPath := pr.SchemaHandler, pr.columnKeys, pr.columnKeysFullPath
+	pr.SchemaHandler = sh
+	buffers, err := pr.openColumnBuffers()
+	if err != nil {
+		pr.SchemaHandler, pr.columnKeys, pr.columnKeysFullPath = prevSchema, prevKeys, prevKeysFullPath
 		return err
 	}
-
-	for _, pathStr := range pr.SchemaHandler.ValueColumns {
-		if pr.ColumnBuffers[pathStr], err = pr.newColumnBuffer(pathStr); err != nil {
-			return fmt.Errorf("init column buffer for %s: %w", pathStr, err)
-		}
+	replaced := pr.ColumnBuffers
+	pr.ColumnBuffers = buffers
+	if errs := closeColumnBuffers(context.WithoutCancel(pr.context()), replaced); len(errs) > 0 {
+		return fmt.Errorf("schema replaced; close previous column buffers: %w", errors.Join(errs...))
 	}
 	return nil
 }
 
+// openColumnBuffers opens a buffer for each leaf of the current schema, closing them all if one fails.
+func (pr *ParquetReader) openColumnBuffers() (map[string]*ColumnBufferType, error) {
+	if err := pr.validateColumnKeyPaths(); err != nil {
+		return nil, err
+	}
+	buffers := make(map[string]*ColumnBufferType, len(pr.SchemaHandler.ValueColumns))
+	for _, pathStr := range pr.SchemaHandler.ValueColumns {
+		cb, err := pr.newColumnBuffer(pathStr)
+		if err != nil {
+			if errs := closeColumnBuffers(context.WithoutCancel(pr.context()), buffers); len(errs) > 0 {
+				err = errors.Join(append([]error{err}, errs...)...)
+			}
+			return nil, err
+		}
+		buffers[pathStr] = cb
+	}
+	return buffers, nil
+}
+
 func (pr *ParquetReader) newColumnBuffer(pathStr string) (*ColumnBufferType, error) {
-	cb, err := newColumnBuffer(pr.PFile, pr.Footer, pr.SchemaHandler, pr.fileSchemaHandler, pathStr, pr.pageReadOptions(pr.context(), nil), pr.caseInsensitive)
+	cb, err := newColumnBuffer(pr.PFile, pr.Footer, pr.SchemaHandler, pr.fileSchemaHandler, &pr.columnSchema, pathStr, pr.pageReadOptions(pr.context(), nil), pr.caseInsensitive)
 	if err != nil {
-		return nil, fmt.Errorf("new column buffer for %s: %w", pathStr, err)
+		return nil, err
 	}
 	cb.Reader = pr
 	if err := pr.reconfigureOptionalDecryptorForBuffer(cb); err != nil {
 		_ = cb.PFile.Close()
-		return nil, fmt.Errorf("configure decryptor for %s: %w", pathStr, err)
+		return nil, fmt.Errorf("configure decryptor for %s: %w", columnDisplayName(pr.SchemaHandler, pathStr), err)
 	}
 	return cb, nil
 }

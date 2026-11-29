@@ -68,8 +68,13 @@ func (pr *ParquetReader) ReadStopWithContext(ctx context.Context) error {
 	if ctx == nil {
 		return fmt.Errorf("context is nil")
 	}
+	return errors.Join(append(closeColumnBuffers(ctx, pr.ColumnBuffers), ctx.Err())...)
+}
+
+// closeColumnBuffers closes each buffer's file handle and returns the close failures.
+func closeColumnBuffers(ctx context.Context, buffers map[string]*ColumnBufferType) []error {
 	var errs []error
-	for pathStr, cb := range pr.ColumnBuffers {
+	for pathStr, cb := range buffers {
 		if cb == nil || cb.PFile == nil {
 			continue
 		}
@@ -77,5 +82,5 @@ func (pr *ParquetReader) ReadStopWithContext(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", pathStr, err))
 		}
 	}
-	return errors.Join(append(errs, ctx.Err())...)
+	return errs
 }
