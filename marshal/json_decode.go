@@ -14,6 +14,8 @@ type jsonRowDecoder struct {
 	strict      *strictJSONDecoder
 	text        strings.Reader
 	data        bytes.Reader
+	keyTrackers map[string]*mapKeyTracker
+	keyDepth    int
 }
 
 // decode reads one row and leaves previously returned values unchanged.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -1112,5 +1113,28 @@ func TestJSONWriterNumericMapKeyGrammar(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkJSONWriterMap writes 10000 rows, each with a 50-entry string-keyed MAP, to memory.
+// Compare two commits with: go test ./writer -run '^$' -bench JSONWriterMap -count 5
+func BenchmarkJSONWriterMap(b *testing.B) {
+	const jsonSchema = `{"Tag":"name=root","Fields":[{"Tag":"name=id, type=INT64"},{"Tag":"name=entries, type=MAP","Fields":[{"Tag":"name=key, type=BYTE_ARRAY, convertedtype=UTF8"},{"Tag":"name=value, type=INT32"}]}]}`
+	entries := make([]string, 50)
+	for i := range entries {
+		entries[i] = fmt.Sprintf(`"key%d":%d`, i, i)
+	}
+	row := `{"id":1,"entries":{` + strings.Join(entries, ",") + `}}`
+	b.ReportAllocs()
+	for b.Loop() {
+		var buf bytes.Buffer
+		jw, err := NewJSONWriterFromWriter(jsonSchema, &buf, WithNP(1))
+		require.NoError(b, err)
+		for range 10000 {
+			if err := jw.Write(row); err != nil {
+				b.Fatal(err)
+			}
+		}
+		require.NoError(b, jw.WriteStop())
 	}
 }
