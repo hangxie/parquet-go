@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/apache/thrift/lib/go/thrift"
 
+	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -55,19 +57,17 @@ type ColumnBufferType struct {
 	indexedDictionaryPending bool
 }
 
-// NewColumnBuffer creates a column buffer for the column identified by pathStr.
-// pathStr components must be separated by common.ParGoPathDelimiter (build it with
-// common.PathToStr); "." is an ordinary character in a name, not a separator.
+// NewColumnBuffer opens the column at pathStr, built with common.PathToStr, and checks it against the file schema when the file has row groups.
 func NewColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaData, schemaHandler *schema.SchemaHandler, pathStr string, opts *layout.PageReadOptions) (*ColumnBufferType, error) {
 	fileSchema := sync.OnceValue(func() *schema.SchemaHandler {
 		// A missing file schema leaves column lookup to the supplied handler.
 		sh, _ := newFileSchemaHandler(footer)
 		return sh
 	})
-	return newColumnBuffer(pFile, footer, schemaHandler, fileSchema, pathStr, opts, false)
+	return newColumnBuffer(pFile, footer, schemaHandler, fileSchema, nil, pathStr, opts, false)
 }
 
-func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaData, schemaHandler *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, pathStr string, opts *layout.PageReadOptions, caseInsensitive bool) (*ColumnBufferType, error) {
+func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaData, schemaHandler *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, mapping *columnSchemaMapping, pathStr string, opts *layout.PageReadOptions, caseInsensitive bool) (*ColumnBufferType, error) {
 	if pFile == nil {
 		return nil, fmt.Errorf("pFile is nil")
 	}
@@ -86,24 +86,15 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 	if schemaHandler.MapIndex != nil {
 		if _, exists := schemaHandler.MapIndex[pathStr]; exists {
 			if _, err := schemaHandler.GetType(pathStr); err != nil {
-				return nil, fmt.Errorf("get type for %s: %w", pathStr, err)
+				return nil, fmt.Errorf("get type for %s: %w", columnDisplayName(schemaHandler, pathStr), err)
 			}
 		}
-	}
-	ctx := context.Background()
-	if opts != nil && opts.Context != nil {
-		ctx = opts.Context
-	}
-	newPFile, err := source.CloneWithContext(ctx, pFile)
-	if err != nil {
-		return nil, fmt.Errorf("clone file reader: %w", err)
 	}
 	var opt layout.PageReadOptions
 	if opts != nil {
 		opt = *opts
 	}
 	res := &ColumnBufferType{
-		PFile:            newPFile,
 		Footer:           footer,
 		SchemaHandler:    schemaHandler,
 		PathStr:          pathStr,
@@ -113,18 +104,57 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 		fileSchema:       fileSchema,
 	}
 
-	if err := res.NextRowGroup(); err != nil && err != io.EOF {
+	ordinal := res.nextColumnIndex()
+	var schemaErr error
+	if mapping == nil {
+		schemaErr = res.validateStandaloneColumn(ordinal)
+	} else {
+		schemaErr = mapping.validate(schemaHandler, fileSchema, pathStr, caseInsensitive)
+	}
+	if schemaErr != nil {
+		return nil, schemaErr
+	}
+	ctx := context.Background()
+	if opts != nil && opts.Context != nil {
+		ctx = opts.Context
+	}
+	newPFile, err := source.CloneWithContext(ctx, pFile)
+	if err != nil {
+		return nil, fmt.Errorf("column %s: clone file reader: %w", columnDisplayName(schemaHandler, pathStr), err)
+	}
+	res.PFile = newPFile
+	if err := res.advanceRowGroup(ordinal); err != nil && err != io.EOF {
 		// res is discarded, so close its file handle to avoid leaking the clone
 		// (or an external reader NextRowGroup opened before failing).
 		if res.PFile != nil {
 			_ = res.PFile.Close()
 		}
-		return nil, fmt.Errorf("advance to first row group: %w", err)
+		return nil, fmt.Errorf("column %s: advance to first row group: %w", columnDisplayName(schemaHandler, pathStr), err)
 	}
 	return res, nil
 }
 
 func (cbt *ColumnBufferType) NextRowGroup() error {
+	return cbt.advanceRowGroup(cbt.nextColumnIndex())
+}
+
+// nextColumnIndex finds the chunk that the next row group will decode.
+func (cbt *ColumnBufferType) nextColumnIndex() int {
+	if cbt.Footer == nil || cbt.RowGroupIndex >= int64(len(cbt.Footer.RowGroups)) {
+		return -1
+	}
+	for i, chunk := range cbt.Footer.RowGroups[cbt.RowGroupIndex].GetColumns() {
+		if chunk == nil || chunk.MetaData == nil {
+			continue
+		}
+		if columnPathToInPath(cbt.SchemaHandler, cbt.fileSchema, chunk.MetaData.GetPathInSchema(), cbt.caseInsensitive) == cbt.PathStr {
+			return i
+		}
+	}
+	return -1
+}
+
+func (cbt *ColumnBufferType) advanceRowGroup(i int) error {
 	if cbt.Footer == nil {
 		return io.EOF
 	}
@@ -151,23 +181,8 @@ func (cbt *ColumnBufferType) NextRowGroup() error {
 	cbt.chunkReadMetaData = nil
 
 	columnChunks := rowGroups[cbt.RowGroupIndex-1].GetColumns()
-	i := int64(0)
-	ln = int64(len(columnChunks))
-	for i = 0; i < ln; i++ {
-		// A column chunk with no metadata cannot be matched and must be skipped
-		// rather than dereferenced (corrupt footers may omit it).
-		if columnChunks[i] == nil || columnChunks[i].MetaData == nil {
-			continue
-		}
-		path := columnPathToInPath(cbt.SchemaHandler, cbt.fileSchema, columnChunks[i].MetaData.GetPathInSchema(), cbt.caseInsensitive)
-
-		if cbt.PathStr == path {
-			break
-		}
-	}
-
-	if i >= ln {
-		return fmt.Errorf("[NextRowGroup] Column not found: %v", cbt.PathStr)
+	if i < 0 {
+		return fmt.Errorf("[NextRowGroup] Column not found: %v", columnDisplayName(cbt.SchemaHandler, cbt.PathStr))
 	}
 
 	cbt.ChunkHeader = columnChunks[i]
@@ -235,4 +250,13 @@ func (cbt *ColumnBufferType) readMetaData() *parquet.ColumnMetaData {
 		return nil
 	}
 	return columnMetaDataForRead(cbt.SchemaHandler, cbt.fileSchema, cbt.ChunkHeader.MetaData, cbt.caseInsensitive)
+}
+
+func columnDisplayName(sh *schema.SchemaHandler, path string) string {
+	if sh != nil {
+		if external, ok := sh.InPathToExPath[path]; ok {
+			return strings.Join(common.StrToPath(external)[1:], ".")
+		}
+	}
+	return strings.ReplaceAll(path, common.ParGoPathDelimiter, ".")
 }

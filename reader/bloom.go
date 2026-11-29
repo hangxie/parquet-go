@@ -120,7 +120,7 @@ func (pr *ParquetReader) checkFixedWidth(columnPath string, columnOrdinal int, p
 	case parquet.Type_INT96:
 		width = 12
 	case parquet.Type_FIXED_LEN_BYTE_ARRAY:
-		// the filter holds the file's values, so the width is the file's, not the destination struct's
+		// The chunk ordinal identifies the leaf even when the reader reorders columns.
 		leaf := fileLeaf(pr.Footer, columnOrdinal)
 		if leaf == nil || leaf.GetType() != pT {
 			return fmt.Errorf("column [%s]: chunk %d has no FIXED_LEN_BYTE_ARRAY leaf in the file schema", columnPath, columnOrdinal)

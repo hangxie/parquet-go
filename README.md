@@ -196,6 +196,8 @@ Data pages are decoded incrementally in batches of at most 1,024 values. Encoded
 
 Encryption-related options are covered in [Encryption](#encryption).
 
+A reader schema may select a subset of columns. Each selected column must exist in the file, including when the file has no rows. Its physical type, fixed byte-array length (for `FIXED_LEN_BYTE_ARRAY`), and repetition type (`REQUIRED`, `OPTIONAL`, or `REPEATED`) at each level of its path must match. Reader initialization names the column when any of these checks fails. The standalone `reader.NewColumnBuffer` compares the selected leaf with the file schema only when the footer contains row groups.
+
 Reader footers expose schema and column paths as stored in the Parquet file. Use `ParquetReader.InternalFooter()` when a tool needs a converted footer with internal Go schema names.
 
 Use `writer.WithSortingColumns` to declare that the caller supplies rows in a known order. Each `parquet.SortingColumn.ColumnIdx` is a zero-based leaf-column ordinal; the option applies the same declaration to every row group, and the writer records but does not enforce or produce that ordering. A writer using this option must be constructed with a schema so the column ordinals can be validated.
@@ -1111,7 +1113,7 @@ if err != nil {
 // reader1 and reader2 may now be used by separate goroutines.
 ```
 
-Each `ParquetReader` has its own logical position; reads through one do not advance the other. `ReadStop` closes the reader's internal column handles, while the cloned file handles passed to the constructors remain the caller's responsibility to close.
+Each `ParquetReader` has its own logical position; reads through one do not advance the other. `ReadStop` closes the reader's internal column handles, while the cloned file handles passed to the constructors remain the caller's responsibility to close. A constructor or `SetSchemaHandlerFromJSON` call that fails closes the column handles it opened, and `SetSchemaHandlerFromJSON` keeps the reader's previous schema and buffers. If only closing the replaced buffers fails, the new schema stays installed and the close errors are returned.
 
 ```go
 func NewParquetReader(pFile source.ParquetFileReader, obj any, opts ...ReaderOption) (*ParquetReader, error)

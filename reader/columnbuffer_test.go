@@ -724,3 +724,16 @@ func TestNextRowGroup_NilColumnMetaData(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestNewColumnBufferFirstRowGroupErrorNamesColumn(t *testing.T) {
+	type row struct {
+		Renamed int64 `parquet:"name=b, type=INT64"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	footer := &parquet.FileMetaData{RowGroups: []*parquet.RowGroup{{Columns: []*parquet.ColumnChunk{{
+		MetaData: &parquet.ColumnMetaData{PathInSchema: []string{"b"}, TotalCompressedSize: -1},
+	}}}}}
+	_, err = NewColumnBuffer(newMockColumnBufferFileReader(nil), footer, sh, sh.ValueColumns[0], nil)
+	require.EqualError(t, err, "column b: advance to first row group: column chunk compressed size is negative: -1")
+}
