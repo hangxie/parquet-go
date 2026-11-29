@@ -393,7 +393,7 @@ func TestConvertToJSONType_AllLogicalTypes(t *testing.T) {
 			value:     int64(1640995200000), // 2022-01-01T00:00:00Z in milliseconds
 			pT:        parquet.TypePtr(parquet.Type_INT64),
 			cT:        nil,
-			lT:        createTimestampLogicalType(true, true, false, false), // millis, UTC adjusted
+			lT:        createTimestampLogicalType(true, false, false, true), // millis, UTC adjusted
 			precision: 0,
 			scale:     0,
 			expected:  "2022-01-01T00:00:00.000Z",
@@ -426,7 +426,7 @@ func TestConvertToJSONType_AllLogicalTypes(t *testing.T) {
 			lT:        createTimestampLogicalType(true, false, false, false), // millis, not UTC adjusted
 			precision: 0,
 			scale:     0,
-			expected:  "2022-01-01T00:00:00.000Z",
+			expected:  "2022-01-01T00:00:00.000",
 		},
 		{
 			name:      "byte_array_without_logical_or_converted_type",
@@ -1260,7 +1260,7 @@ func TestConvertTimestampLogicalValue(t *testing.T) {
 			name:      "timestamp_millis_not_utc_adjusted",
 			val:       int64(1640995200000),                                                 // 2022-01-01T00:00:00Z
 			timestamp: createTimestampLogicalType(true, false, false, false).GetTIMESTAMP(), // millis, not UTC adjusted
-			expected:  "2022-01-01T00:00:00.000Z",
+			expected:  "2022-01-01T00:00:00.000",
 		},
 		{
 			name:      "non_int64_value",

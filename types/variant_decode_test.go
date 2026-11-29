@@ -563,16 +563,12 @@ func TestDecodeVariantValue_TimestampNTZ(t *testing.T) {
 	// value_metadata = 0 | (13 << 2) = 0x34
 	data := make([]byte, 9)
 	data[0] = 0x34
-	binary.LittleEndian.PutUint64(data[1:], 1640000000000000)
+	binary.LittleEndian.PutUint64(data[1:], 1688169600123456)
 	meta := &variantMetadata{dictionary: []string{}}
 
 	val, err := decodeVariantValue(data, meta)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := val.(string); !ok {
-		t.Errorf("expected string, got %T", val)
-	}
+	require.NoError(t, err)
+	require.Equal(t, "2023-07-01T00:00:00.123456", val)
 }
 
 func TestDecodeVariantValue_TimeNTZ(t *testing.T) {
@@ -620,16 +616,12 @@ func TestDecodeVariantValue_TimestampNTZNano(t *testing.T) {
 	// value_metadata = 0 | (19 << 2) = 0x4C
 	data := make([]byte, 9)
 	data[0] = 0x4C
-	binary.LittleEndian.PutUint64(data[1:], 1640000000000000000) // nanoseconds
+	binary.LittleEndian.PutUint64(data[1:], 1688169600123456789)
 	meta := &variantMetadata{dictionary: []string{}}
 
 	val, err := decodeVariantValue(data, meta)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := val.(string); !ok {
-		t.Errorf("expected string, got %T", val)
-	}
+	require.NoError(t, err)
+	require.Equal(t, "2023-07-01T00:00:00.123456789", val)
 }
 
 func TestDecodeVariantValue_Binary(t *testing.T) {

@@ -337,6 +337,27 @@ func TestStrToParquetTypeWithLogical(t *testing.T) {
 			length:   16,
 			expected: "\x55\x0e\x84\x00\xe2\x9b\x41\xd4\xa7\x16\x44\x66\x55\x44\x00\x00",
 		},
+		{
+			name:     "timestamp_millis_local_offset",
+			s:        "2023-07-01T00:00:00-07:00",
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			lT:       createTimestampLogicalType(true, false, false, false),
+			expected: int64(1688169600000),
+		},
+		{
+			name:     "timestamp_millis_local_zoneless",
+			s:        "2023-07-01T00:00:00",
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			lT:       createTimestampLogicalType(true, false, false, false),
+			expected: int64(1688169600000),
+		},
+		{
+			name:     "timestamp_millis_adjusted_offset",
+			s:        "2023-07-01T00:00:00-07:00",
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			lT:       createTimestampLogicalType(true, false, false, true),
+			expected: int64(1688194800000),
+		},
 		// TIMESTAMP nanos tests
 		{
 			name: "timestamp_nanos_human_readable",
