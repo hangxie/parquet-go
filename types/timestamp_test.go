@@ -1,6 +1,7 @@
 package types
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -39,85 +40,83 @@ func TestConvertTimestampValue_UnknownConvertedType(t *testing.T) {
 	require.Equal(t, int64(12345), result)
 }
 
-func TestTIMESTAMP_MICROSToTime(t *testing.T) {
-	micros := int64(1672574445123456)
-
-	result := TIMESTAMP_MICROSToTime(micros, true)
-	expected := time.Unix(0, micros*int64(time.Microsecond)).UTC()
-	require.True(t, result.Equal(expected), "TIMESTAMP_MICROSToTime(UTC=true) expected %v, got %v", expected, result)
-
-	result2 := TIMESTAMP_MICROSToTime(micros, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
-	expected2 := epoch.Add(time.Duration(micros) * time.Microsecond)
-	require.True(t, result2.Equal(expected2), "TIMESTAMP_MICROSToTime(UTC=false) expected %v, got %v", expected2, result2)
+func TestTimestampWritersRejectWideYears(t *testing.T) {
+	physical := parquet.TypePtr(parquet.Type_INT64)
+	for _, column := range []struct {
+		name      string
+		converted *parquet.ConvertedType
+		logical   *parquet.LogicalType
+		suffix    string
+	}{
+		{"local millis", nil, createTimestampLogicalType(true, false, false, false), ".000"},
+		{"UTC micros", parquet.ConvertedTypePtr(parquet.ConvertedType_TIMESTAMP_MICROS), nil, ".000000Z"},
+	} {
+		for _, year := range []string{"10000", "-0001", "-1199"} {
+			t.Run(column.name+"/"+year, func(t *testing.T) {
+				input := year + "-01-01T00:00:00" + column.suffix
+				_, err := StrToParquetTypeWithLogical(input, physical, column.converted, column.logical, 0, 0)
+				require.ErrorContains(t, err, input)
+				_, err = JSONTypeToParquetTypeWithLogical(reflect.ValueOf(input), physical, column.converted, column.logical, 0, 0)
+				require.ErrorContains(t, err, input)
+			})
+		}
+	}
 }
 
-func TestTIMESTAMP_MILLISToTime(t *testing.T) {
-	millis := int64(1672574445123)
-
-	result := TIMESTAMP_MILLISToTime(millis, true)
-	expected := time.Unix(0, millis*int64(time.Millisecond)).UTC()
-	require.True(t, result.Equal(expected), "TIMESTAMP_MILLISToTime(UTC=true) expected %v, got %v", expected, result)
-
-	result2 := TIMESTAMP_MILLISToTime(millis, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
-	expected2 := epoch.Add(time.Duration(millis) * time.Millisecond)
-	require.True(t, result2.Equal(expected2), "TIMESTAMP_MILLISToTime(UTC=false) expected %v, got %v", expected2, result2)
+func TestTimestampMillisWideDates(t *testing.T) {
+	for _, tc := range []struct {
+		text   string
+		millis int64
+	}{
+		{"2300-01-01T00:00:00.000Z", 10413792000000},
+		{"9999-12-31T23:59:59.999Z", 253402300799999},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			instant, err := time.Parse(time.RFC3339Nano, tc.text)
+			require.NoError(t, err)
+			require.Equal(t, tc.millis, TimeToTIMESTAMP_MILLIS(instant, true))
+			require.Equal(t, tc.text, TIMESTAMP_MILLISToISO8601(tc.millis, true))
+		})
+	}
 }
 
-func TestTIMESTAMP_NANOSToTime(t *testing.T) {
-	nanos := int64(1672574445123456789)
-
-	result := TIMESTAMP_NANOSToTime(nanos, true)
-	expected := time.Unix(0, nanos).UTC()
-	require.True(t, result.Equal(expected), "TIMESTAMP_NANOSToTime(UTC=true) expected %v, got %v", expected, result)
-
-	result2 := TIMESTAMP_NANOSToTime(nanos, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
-	expected2 := epoch.Add(time.Duration(nanos))
-	require.True(t, result2.Equal(expected2), "TIMESTAMP_NANOSToTime(UTC=false) expected %v, got %v", expected2, result2)
-}
-
-func TestTimeToTIMESTAMP_MICROS(t *testing.T) {
-	testTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.UTC)
-
-	result := TimeToTIMESTAMP_MICROS(testTime, true)
-	expected := testTime.UnixNano() / int64(time.Microsecond)
-	require.Equal(t, expected, result, "TimeToTIMESTAMP_MICROS(UTC=true) expected %d, got %d", expected, result)
-
-	localTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.Local)
-	result2 := TimeToTIMESTAMP_MICROS(localTime, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, localTime.Location())
-	expected2 := localTime.Sub(epoch).Nanoseconds() / int64(time.Microsecond)
-	require.Equal(t, expected2, result2, "TimeToTIMESTAMP_MICROS(UTC=false) expected %d, got %d", expected2, result2)
-}
-
-func TestTimeToTIMESTAMP_MILLIS(t *testing.T) {
-	testTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.UTC)
-
-	result := TimeToTIMESTAMP_MILLIS(testTime, true)
-	expected := testTime.UnixNano() / int64(time.Millisecond)
-	require.Equal(t, expected, result, "TimeToTIMESTAMP_MILLIS(UTC=true) expected %d, got %d", expected, result)
-
-	localTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.Local)
-	result2 := TimeToTIMESTAMP_MILLIS(localTime, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, localTime.Location())
-	expected2 := localTime.Sub(epoch).Nanoseconds() / int64(time.Millisecond)
-	require.Equal(t, expected2, result2, "TimeToTIMESTAMP_MILLIS(UTC=false) expected %d, got %d", expected2, result2)
-}
-
-func TestTimeToTIMESTAMP_NANOS(t *testing.T) {
-	testTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.UTC)
-
-	result := TimeToTIMESTAMP_NANOS(testTime, true)
-	expected := testTime.UnixNano()
-	require.Equal(t, expected, result, "TimeToTIMESTAMP_NANOS(UTC=true) expected %d, got %d", expected, result)
-
-	localTime := time.Date(2023, 1, 1, 12, 30, 45, 123456789, time.Local)
-	result2 := TimeToTIMESTAMP_NANOS(localTime, false)
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, localTime.Location())
-	expected2 := localTime.Sub(epoch).Nanoseconds()
-	require.Equal(t, expected2, result2, "TimeToTIMESTAMP_NANOS(UTC=false) expected %d, got %d", expected2, result2)
+func TestTimestampConversions(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	for _, unit := range []struct {
+		name      string
+		encode    func(time.Time, bool) int64
+		decode    func(int64, bool) time.Time
+		ticks     func(time.Time) int64
+		precision time.Duration
+	}{
+		{"millis", TimeToTIMESTAMP_MILLIS, TIMESTAMP_MILLISToTime, time.Time.UnixMilli, time.Millisecond},
+		{"micros", TimeToTIMESTAMP_MICROS, TIMESTAMP_MICROSToTime, time.Time.UnixMicro, time.Microsecond},
+		{"nanos", TimeToTIMESTAMP_NANOS, TIMESTAMP_NANOSToTime, time.Time.UnixNano, time.Nanosecond},
+	} {
+		t.Run(unit.name, func(t *testing.T) {
+			dates := []time.Time{
+				time.Date(2023, 7, 1, 0, 0, 0, 123456789, loc),
+				time.Date(1969, 12, 31, 23, 59, 59, 999999999, time.UTC),
+			}
+			if unit.precision != time.Nanosecond {
+				for _, year := range []int{1600, 2300, 9999} {
+					dates = append(dates, time.Date(year, 12, 31, 0, 0, 0, 123456789, time.UTC))
+				}
+			}
+			for _, input := range dates {
+				for _, adjusted := range []bool{false, true} {
+					want := input.UTC()
+					if !adjusted {
+						want = time.Date(input.Year(), input.Month(), input.Day(), input.Hour(), input.Minute(), input.Second(), input.Nanosecond(), time.UTC)
+					}
+					ticks := unit.ticks(want)
+					require.Equal(t, ticks, unit.encode(input, adjusted), "%v adjusted=%v", input, adjusted)
+					require.Equal(t, want.Truncate(unit.precision), unit.decode(ticks, adjusted))
+				}
+			}
+		})
+	}
 }
 
 // TestTimestampSpellingsAgree covers the two ways a TIMESTAMP can be annotated. The logical

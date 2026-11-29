@@ -8,52 +8,66 @@ import (
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
+// timestampTime preserves the wall-clock fields of an unadjusted timestamp in UTC.
+func timestampTime(t time.Time, adjustedToUTC bool) time.Time {
+	if adjustedToUTC {
+		return t
+	}
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
+const localTimestampLayout = "2006-01-02T15:04:05"
+
+func formatTimestamp(t time.Time, layout string, adjustedToUTC bool) string {
+	if adjustedToUTC {
+		layout += "Z"
+	}
+	return t.Format(layout)
+}
+
+// TimeToTIMESTAMP_MILLIS encodes the instant if adjustedToUTC or the input's wall-clock fields otherwise.
 func TimeToTIMESTAMP_MILLIS(t time.Time, adjustedToUTC bool) int64 {
-	return TimeToTIMESTAMP_MICROS(t, adjustedToUTC) / time.Millisecond.Microseconds()
+	return timestampTime(t, adjustedToUTC).UnixMilli()
 }
 
-func TIMESTAMP_MILLISToTime(millis int64, adjustedToUTC bool) time.Time {
-	return TIMESTAMP_MICROSToTime(millis*time.Millisecond.Microseconds(), adjustedToUTC)
+// TIMESTAMP_MILLISToTime returns the instant or local wall-clock fields using time.UTC for both.
+func TIMESTAMP_MILLISToTime(millis int64, _ bool) time.Time {
+	return time.UnixMilli(millis).UTC()
 }
 
-func TimeToTIMESTAMP_MICROS(t time.Time, adjustedToUTC bool) int64 {
-	return TimeToTIMESTAMP_NANOS(t, adjustedToUTC) / time.Microsecond.Nanoseconds()
-}
-
-func TIMESTAMP_MICROSToTime(micros int64, adjustedToUTC bool) time.Time {
-	return TIMESTAMP_NANOSToTime(micros*time.Microsecond.Nanoseconds(), adjustedToUTC)
-}
-
-func TimeToTIMESTAMP_NANOS(t time.Time, adjustedToUTC bool) int64 {
-	if adjustedToUTC {
-		return t.UnixNano()
-	}
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, t.Location())
-	return t.Sub(epoch).Nanoseconds()
-}
-
-func TIMESTAMP_NANOSToTime(nanos int64, adjustedToUTC bool) time.Time {
-	if adjustedToUTC {
-		return time.Unix(0, nanos).UTC()
-	}
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)
-	t := epoch.Add(time.Nanosecond * time.Duration(nanos))
-	return t
-}
-
+// TIMESTAMP_MILLISToISO8601 formats the timestamp with a Z suffix only when adjustedToUTC is true.
 func TIMESTAMP_MILLISToISO8601(millis int64, adjustedToUTC bool) string {
-	t := TIMESTAMP_MILLISToTime(millis, adjustedToUTC)
-	return t.Format("2006-01-02T15:04:05.000Z")
+	return formatTimestamp(TIMESTAMP_MILLISToTime(millis, adjustedToUTC), localTimestampLayout+".000", adjustedToUTC)
 }
 
+// TimeToTIMESTAMP_MICROS encodes the instant if adjustedToUTC or the input's wall-clock fields otherwise.
+func TimeToTIMESTAMP_MICROS(t time.Time, adjustedToUTC bool) int64 {
+	return timestampTime(t, adjustedToUTC).UnixMicro()
+}
+
+// TIMESTAMP_MICROSToTime returns the instant or local wall-clock fields using time.UTC for both.
+func TIMESTAMP_MICROSToTime(micros int64, _ bool) time.Time {
+	return time.UnixMicro(micros).UTC()
+}
+
+// TIMESTAMP_MICROSToISO8601 formats the timestamp with a Z suffix only when adjustedToUTC is true.
 func TIMESTAMP_MICROSToISO8601(micros int64, adjustedToUTC bool) string {
-	t := TIMESTAMP_MICROSToTime(micros, adjustedToUTC)
-	return t.Format("2006-01-02T15:04:05.000000Z")
+	return formatTimestamp(TIMESTAMP_MICROSToTime(micros, adjustedToUTC), localTimestampLayout+".000000", adjustedToUTC)
 }
 
+// TimeToTIMESTAMP_NANOS encodes the instant if adjustedToUTC or the input's wall-clock fields otherwise.
+func TimeToTIMESTAMP_NANOS(t time.Time, adjustedToUTC bool) int64 {
+	return timestampTime(t, adjustedToUTC).UnixNano()
+}
+
+// TIMESTAMP_NANOSToTime returns the instant or local wall-clock fields using time.UTC for both.
+func TIMESTAMP_NANOSToTime(nanos int64, _ bool) time.Time {
+	return time.Unix(0, nanos).UTC()
+}
+
+// TIMESTAMP_NANOSToISO8601 formats the timestamp with a Z suffix only when adjustedToUTC is true.
 func TIMESTAMP_NANOSToISO8601(nanos int64, adjustedToUTC bool) string {
-	t := TIMESTAMP_NANOSToTime(nanos, adjustedToUTC)
-	return t.Format("2006-01-02T15:04:05.000000000Z")
+	return formatTimestamp(TIMESTAMP_NANOSToTime(nanos, adjustedToUTC), localTimestampLayout+".000000000", adjustedToUTC)
 }
 
 // ConvertTimestampValue handles timestamp conversion to ISO8601 format.
@@ -135,7 +149,12 @@ func timestampLabel(ts *parquet.TimestampType) string {
 
 func strToTimestampLogical(s string, ts *parquet.TimestampType) (any, error) {
 	if hasTimestampUnit(ts) {
-		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil && !ts.IsAdjustedToUTC {
+			t, err = time.Parse(localTimestampLayout, s)
+		}
+		if err == nil {
+			t = timestampTime(t, ts.IsAdjustedToUTC)
 			switch {
 			case ts.Unit.IsSetNANOS():
 				if !nanosecondsRepresentable(t) {
