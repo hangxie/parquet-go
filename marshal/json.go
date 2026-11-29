@@ -21,7 +21,7 @@ func appendNilToChildTables(basePath string, node *Node, res map[string]*layout.
 	}
 }
 
-func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node) ([]*Node, error) {
+func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node, opts []types.ValueOption) ([]*Node, error) {
 	keys := node.Val.MapKeys()
 	pathStr = pathStr + common.ParGoPathDelimiter + "Key_value"
 	if len(keys) <= 0 {
@@ -35,34 +35,34 @@ func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[
 	structKey := isGroup(schemaHandler, keyIndex) && !isListColumn(keySchema) && !isMapColumn(keySchema) &&
 		(keySchema.LogicalType == nil || !keySchema.LogicalType.IsSetVARIANT())
 	rlNow, _ := schemaHandler.MaxRepetitionLevel(common.StrToPath(pathStr))
-	for j := len(keys) - 1; j >= 0; j-- {
-		key := keys[j]
-		value := node.Val.MapIndex(key).Elem()
-
+	writeKey := func(j int, key reflect.Value, stack []*Node) ([]*Node, error) {
+		val, err := d.decodeMapKey(key.String(), keyPath.Path, keySchema, structKey)
+		if err != nil {
+			return nil, err
+		}
 		newNode := nodeBuf.GetNode()
 		newNode.PathMap = keyPath
-		if structKey {
-			object, err := d.decodeStructKey(key.String())
-			if err != nil {
-				return nil, fmt.Errorf("decode struct MAP key at %s: %w", keyPath.Path, err)
-			}
-			newNode.Val = reflect.ValueOf(object)
-		} else {
-			scalar, err := types.JSONMapKeyValue(key.String(), keySchema)
-			if err != nil {
-				return nil, fmt.Errorf("decode MAP key at %s: %w", keyPath.Path, err)
-			}
-			newNode.Val = reflect.ValueOf(scalar)
-		}
+		newNode.Val = val
 		newNode.DL = node.DL + 1
+		newNode.RL = rlNow
 		if j == 0 {
 			newNode.RL = node.RL
-		} else {
-			newNode.RL = rlNow
 		}
-		stack = append(stack, newNode)
+		d.keyDepth++
+		stack, err = d.processJSONSubtree(newNode, res, schemaHandler, nodeBuf, stack, opts)
+		d.keyDepth--
+		return stack, err
+	}
+	// Keys are written here rather than from the stack, so each can be compared with the
+	// Parquet values the others wrote. Values still follow on the stack, in the same order.
+	var err error
+	if stack, err = d.writeMapKeys(keys, keyPath.Path, res, stack, writeKey); err != nil {
+		return nil, err
+	}
+	for j := len(keys) - 1; j >= 0; j-- {
+		value := node.Val.MapIndex(keys[j]).Elem()
 
-		newNode = nodeBuf.GetNode()
+		newNode := nodeBuf.GetNode()
 		newNode.PathMap = node.PathMap.Children["Key_value"].Children["Value"]
 		newNode.Val = value
 		newNode.DL = node.DL + 1
@@ -79,6 +79,22 @@ func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[
 		stack = append(stack, newNode)
 	}
 	return stack, nil
+}
+
+// decodeMapKey reads a MAP property name as a value of the key column at keyPath.
+func (d *jsonRowDecoder) decodeMapKey(name, keyPath string, keySchema *parquet.SchemaElement, structKey bool) (reflect.Value, error) {
+	if structKey {
+		object, err := d.decodeStructKey(name)
+		if err != nil {
+			return reflect.Value{}, fmt.Errorf("decode struct MAP key at %s: %w", keyPath, err)
+		}
+		return reflect.ValueOf(object), nil
+	}
+	scalar, err := types.JSONMapKeyValue(name, keySchema)
+	if err != nil {
+		return reflect.Value{}, fmt.Errorf("decode MAP key at %s: %w", keyPath, err)
+	}
+	return reflect.ValueOf(scalar), nil
 }
 
 func marshalJSONStruct(node *Node, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node) []*Node {
@@ -216,7 +232,7 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 		// repeated element, never the object's keys, so it filled none and left a null.
 		switch {
 		case isMapColumn(se):
-			return d.marshalJSONRealMap(node, pathStr, res, schemaHandler, nodeBuf, stack)
+			return d.marshalJSONRealMap(node, pathStr, res, schemaHandler, nodeBuf, stack, opts)
 		case isListColumn(se):
 			return nil, fmt.Errorf("column %s is a LIST and cannot take a JSON object", pathStr)
 		case isGroup(schemaHandler, schemaIndex):
@@ -247,6 +263,21 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 	return stack, nil
 }
 
+// processJSONSubtree writes node and everything under it, using stack above its current top.
+func (d *jsonRowDecoder) processJSONSubtree(node *Node, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node, opts []types.ValueOption) ([]*Node, error) {
+	base := len(stack)
+	stack = append(stack, node)
+	for len(stack) > base {
+		top := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		var err error
+		if stack, err = d.processJSONNode(top, res, schemaHandler, nodeBuf, stack, opts); err != nil {
+			return nil, err
+		}
+	}
+	return stack, nil
+}
+
 // MarshalJSON converts JSON rows to column tables, reading values under opts.
 func MarshalJSON(ss []any, schemaHandler *schema.SchemaHandler, opts ...types.ValueOption) (tb *map[string]*layout.Table, err error) {
 	res, err := setupTableMap(schemaHandler, len(ss))
@@ -270,16 +301,8 @@ func MarshalJSON(ss []any, schemaHandler *schema.SchemaHandler, opts ...types.Va
 		node := nodeBuf.GetNode()
 		node.Val = reflect.ValueOf(ui)
 		node.PathMap = pathMap
-		stack = append(stack, node)
-
-		for len(stack) > 0 {
-			ln := len(stack)
-			node = stack[ln-1]
-			stack = stack[:ln-1]
-
-			if stack, err = decoder.processJSONNode(node, res, schemaHandler, nodeBuf, stack, opts); err != nil {
-				return nil, fmt.Errorf("process JSON node row %d: %w", i, err)
-			}
+		if stack, err = decoder.processJSONSubtree(node, res, schemaHandler, nodeBuf, stack, opts); err != nil {
+			return nil, fmt.Errorf("process JSON node row %d: %w", i, err)
 		}
 	}
 
