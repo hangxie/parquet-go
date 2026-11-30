@@ -44,29 +44,15 @@ func (sh *SchemaHandler) ValidateUniqueNames() error {
 	return nil
 }
 
-// validateSchemaList checks that the elements describe exactly one complete root subtree.
-func validateSchemaList(elements []*parquet.SchemaElement) error {
-	if len(elements) == 0 {
-		return fmt.Errorf("malformed schema: empty schema")
-	}
-	// Each element fills one pending slot and opens a slot for each child.
-	// Use int64 because several int32 child counts can exceed the int32 range.
-	pending := int64(1)
+// ValidateGroupTypes reports a physical type on the root or an element with a positive child count.
+func ValidateGroupTypes(elements []*parquet.SchemaElement) error {
 	for i, element := range elements {
 		if element == nil {
 			return fmt.Errorf("malformed schema: element %d is nil", i)
 		}
-		if pending == 0 {
-			return fmt.Errorf("malformed schema: element %d (%q) is outside the root subtree", i, element.Name)
+		if children := element.GetNumChildren(); (i == 0 || children > 0) && element.IsSetType() {
+			return fmt.Errorf("malformed schema: element %d (%q) has physical type %s and num_children %d", i, element.Name, element.GetType(), children)
 		}
-		children := element.GetNumChildren()
-		if children < 0 {
-			return fmt.Errorf("malformed schema: element %d (%q) has negative num_children %d", i, element.Name, children)
-		}
-		pending += int64(children) - 1
-	}
-	if pending != 0 {
-		return fmt.Errorf("malformed schema: %d unfulfilled child slots at end of schema", pending)
 	}
 	return nil
 }

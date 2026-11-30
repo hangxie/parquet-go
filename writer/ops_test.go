@@ -2,10 +2,12 @@ package writer
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/stretchr/testify/require"
 
 	"github.com/hangxie/parquet-go/v3/common"
@@ -17,6 +19,110 @@ import (
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 	"github.com/hangxie/parquet-go/v3/source/writerfile"
 )
+
+func TestWriteStopRetriesAfterSchemaRepair(t *testing.T) {
+	type record struct {
+		X int32 `parquet:"name=x, type=INT32"`
+		Y int32 `parquet:"name=y, type=INT32"`
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*ParquetWriter)
+		want string
+	}{
+		{"typed-root", func(pw *ParquetWriter) { pw.Footer.Schema[0].Type = common.ToPtr(parquet.Type_INT32) }, "has physical type"},
+		{"missing-child", func(pw *ParquetWriter) { pw.Footer.Schema[0].NumChildren = common.ToPtr(int32(3)) }, "unfulfilled child"},
+		{"nil-element", func(pw *ParquetWriter) { pw.Footer.Schema[1] = nil }, "element 1 is nil"},
+		{"duplicate-external-name", func(pw *ParquetWriter) { pw.SchemaHandler.Infos[2].ExName = pw.SchemaHandler.Infos[1].ExName }, "duplicate column name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pw, buf, err := createTestParquetWriter(new(record))
+			require.NoError(t, err)
+			row := record{X: 5, Y: 8}
+			require.NoError(t, pw.WriteWithContext(ctx, row))
+			require.NoError(t, pw.FlushWithContext(ctx, true))
+			before := bytes.Clone(buf.Bytes())
+			// Edit a copy so the original footer can be restored for the retry.
+			original := pw.Footer.Schema
+			pw.Footer.Schema = make([]*parquet.SchemaElement, len(original))
+			for i, se := range original {
+				clone := *se
+				pw.Footer.Schema[i] = &clone
+			}
+			name := pw.SchemaHandler.Infos[2].ExName
+			tc.edit(pw)
+			require.ErrorContains(t, pw.WriteStopWithContext(ctx), tc.want)
+			require.Equal(t, before, buf.Bytes())
+			pw.Footer.Schema = original
+			pw.SchemaHandler.Infos[2].ExName = name
+			require.NoError(t, pw.WriteStopWithContext(ctx))
+			pr, _, err := createTestParquetReader(buf.Bytes(), new(record))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+			got := make([]record, 1)
+			require.NoError(t, pr.ReadWithContext(ctx, &got))
+			require.Equal(t, row, got[0])
+		})
+	}
+}
+
+func TestWriteStopUsesExternalNames(t *testing.T) {
+	type record struct {
+		X int32 `parquet:"name=x, type=INT32"`
+		Y int32 `parquet:"name=y, type=INT32"`
+	}
+	pw, buf, err := createTestParquetWriter(new(record))
+	require.NoError(t, err)
+	row := record{X: 3, Y: 7}
+	ctx := t.Context()
+	require.NoError(t, pw.WriteWithContext(ctx, row))
+	require.NoError(t, pw.FlushWithContext(ctx, true))
+	pw.Footer.Schema[2].Name = pw.Footer.Schema[1].Name
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	pr, _, err := createTestParquetReader(buf.Bytes(), new(record))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+	require.Equal(t, "x", pr.Footer.Schema[1].Name)
+	require.Equal(t, "y", pr.Footer.Schema[2].Name)
+	got := make([]record, 1)
+	require.NoError(t, pr.ReadWithContext(ctx, &got))
+	require.Equal(t, row, got[0])
+}
+
+func TestWriteStopAcceptsEmptyColumnName(t *testing.T) {
+	type finalizer interface{ WriteStopWithContext(context.Context) error }
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name string
+		open func(source.ParquetFileWriter) (finalizer, error)
+	}{
+		{"raw", func(f source.ParquetFileWriter) (finalizer, error) {
+			elements := []*parquet.SchemaElement{{Name: "root", NumChildren: common.ToPtr(int32(1))}, {Name: "", Type: common.ToPtr(parquet.Type_INT32)}}
+			return NewParquetWriterWithContext(ctx, f, elements)
+		}},
+		{"json", func(f source.ParquetFileWriter) (finalizer, error) {
+			return NewJSONWriterWithContext(ctx, `{"Tag":"name=root","Fields":[{"Tag":"name=, type=INT32"}]}`, f)
+		}},
+		{"arrow", func(f source.ParquetFileWriter) (finalizer, error) {
+			return NewArrowWriterWithContext(ctx, arrow.NewSchema([]arrow.Field{{Name: "", Type: arrow.PrimitiveTypes.Int32}}, nil), f)
+		}},
+		{"csv", func(f source.ParquetFileWriter) (finalizer, error) {
+			return NewCSVWriterWithContext(ctx, []string{"name=, type=INT32"}, f)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := buffer.NewBufferWriter()
+			pw, err := tc.open(buf)
+			require.NoError(t, err)
+			require.NoError(t, pw.WriteStopWithContext(ctx))
+			pr := reader.ParquetReader{PFile: buffer.NewBufferReaderFromBytes(buf.Bytes())}
+			require.NoError(t, pr.ReadFooterWithContext(ctx))
+			require.Len(t, pr.Footer.Schema, 2)
+			require.Empty(t, pr.Footer.Schema[1].Name)
+		})
+	}
+}
 
 func TestColumnOrders(t *testing.T) {
 	t.Run("struct_writer", func(t *testing.T) {
@@ -526,64 +632,34 @@ func TestFlushBuildChunkMapError(t *testing.T) {
 	require.Contains(t, err.Error(), "missing dictionary recorder")
 }
 
-func TestWriteStopOffsetIndexWriteError(t *testing.T) {
-	pw := &ParquetWriter{
-		PFile: &invalidFileWriter{},
-		SchemaHandler: &schema.SchemaHandler{
-			InPathToExPath: map[string]string{
-				"id": "root" + common.ParGoPathDelimiter + "id",
-			},
-		},
-		Footer: &parquet.FileMetaData{
-			RowGroups: []*parquet.RowGroup{
-				{
-					Columns: []*parquet.ColumnChunk{
-						{
-							MetaData: &parquet.ColumnMetaData{
-								PathInSchema: []string{"id"},
-							},
-						},
-					},
-				},
-			},
-		},
-		offsetIndexes: []*parquet.OffsetIndex{
-			parquet.NewOffsetIndex(),
-		},
+func TestWriteStopIndexAndBloomFilterWriteErrors(t *testing.T) {
+	type record struct {
+		ID int32 `parquet:"name=id, type=INT32"`
 	}
-
-	err := pw.WriteStop()
-	require.ErrorIs(t, err, errWrite)
-	require.Contains(t, err.Error(), "write offset index")
-}
-
-func TestWriteStopBloomFilterWriteError(t *testing.T) {
-	pw := &ParquetWriter{
-		PFile: &invalidFileWriter{},
-		SchemaHandler: &schema.SchemaHandler{
-			InPathToExPath: map[string]string{
-				"id": "root" + common.ParGoPathDelimiter + "id",
-			},
-		},
-		Footer: &parquet.FileMetaData{
-			RowGroups: []*parquet.RowGroup{
-				{
-					Columns: []*parquet.ColumnChunk{
-						{
-							MetaData: &parquet.ColumnMetaData{
-								PathInSchema: []string{"id"},
-							},
-						},
-					},
-				},
-			},
-		},
-		bloomFilterData: [][]byte{[]byte("bloom-data")},
+	for _, tc := range []struct {
+		name  string
+		setup func(*ParquetWriter)
+		want  string
+	}{
+		{"offset", func(pw *ParquetWriter) {}, "write offset index"},
+		{"bloom", func(pw *ParquetWriter) {
+			pw.offsetIndexes = nil
+			pw.bloomFilterData = [][]byte{[]byte("bloom-data")}
+		}, "write bloom filter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pw, _, err := createTestParquetWriter(new(record))
+			require.NoError(t, err)
+			require.NoError(t, pw.WriteWithContext(t.Context(), record{ID: 1}))
+			require.NoError(t, pw.FlushWithContext(t.Context(), true))
+			pw.columnIndexes = nil
+			tc.setup(pw)
+			pw.PFile = &invalidFileWriter{}
+			err = pw.WriteStopWithContext(t.Context())
+			require.ErrorIs(t, err, errWrite)
+			require.ErrorContains(t, err, tc.want)
+		})
 	}
-
-	err := pw.WriteStop()
-	require.ErrorIs(t, err, errWrite)
-	require.Contains(t, err.Error(), "write bloom filter")
 }
 
 func TestWriteStopTailWriteErrors(t *testing.T) {

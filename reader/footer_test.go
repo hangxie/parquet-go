@@ -474,6 +474,51 @@ func TestReadFooterRejectsMalformedTail(t *testing.T) {
 	}
 }
 
+func TestReadFooterTypedGroups(t *testing.T) {
+	type record struct {
+		Outer struct {
+			Inner struct {
+				Value int32 `parquet:"name=value, type=INT32"`
+			} `parquet:"name=inner"`
+		} `parquet:"name=outer"`
+	}
+	const jsonSchema = `{"Tag":"name=root","Fields":[{"Tag":"name=outer","Fields":[{"Tag":"name=inner","Fields":[{"Tag":"name=value, type=INT32"}]}]}]}`
+	ctx := t.Context()
+	var row record
+	row.Outer.Inner.Value = 42
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterFromWriterWithContext(ctx, &buf, new(record))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(ctx, row))
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	for _, tc := range []struct {
+		name  string
+		index int
+	}{{"root", 0}, {"inner", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := rewriteFooter(t, buf.Bytes(), func(footer *parquet.FileMetaData) {
+				footer.Schema[tc.index].Type = common.ToPtr(parquet.Type_INT32)
+			})
+			for _, mode := range []struct {
+				name string
+				obj  any
+			}{
+				{"inferred", nil}, {"struct", new(record)}, {"json", jsonSchema},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(data), mode.obj)
+					require.NoError(t, err)
+					defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+					got := make([]record, 1)
+					require.NoError(t, pr.ReadWithContext(ctx, &got))
+					require.Equal(t, row, got[0])
+					require.ErrorContains(t, schema.ValidateGroupTypes(pr.Footer.Schema), "has physical type INT32")
+				})
+			}
+		})
+	}
+}
+
 func TestReadFooterMalformedSchema(t *testing.T) {
 	valid := writeFooterRenamedColumnParquet(t)
 	tests := []struct {

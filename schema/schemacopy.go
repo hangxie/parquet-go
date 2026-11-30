@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/schematree"
 )
 
 // NewSchemaHandlerFromSchemaHandler rebuilds a handler without validating its schema tree.
@@ -18,7 +19,7 @@ func NewSchemaHandlerFromSchemaHandlerWithError(sh *SchemaHandler) (*SchemaHandl
 	if sh == nil {
 		return nil, fmt.Errorf("schema handler is nil")
 	}
-	if err := validateSchemaList(sh.SchemaElements); err != nil {
+	if err := schematree.Validate(sh.SchemaElements); err != nil {
 		return nil, err
 	}
 	if len(sh.Infos) != len(sh.SchemaElements) {

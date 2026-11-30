@@ -23,8 +23,9 @@ func (pw *ParquetWriter) WriteStop() error {
 
 // WriteStopWithContext flushes pending rows and writes the footer. Context
 // values are propagated, but cancellation does not interrupt finalization; a
-// cancellation error is returned after the file has been made valid. Calls
-// after a finalization failure return an error indicating the file is incomplete.
+// cancellation error is returned after the file has been made valid. A footer
+// schema error can be corrected and retried before finalization begins.
+// After a failure during finalization, later calls report that the file is incomplete.
 func (pw *ParquetWriter) WriteStopWithContext(ctx context.Context) (retErr error) {
 	if pw.stopped {
 		return pw.stopErr
@@ -38,6 +39,9 @@ func (pw *ParquetWriter) WriteStopWithContext(ctx context.Context) (retErr error
 	finalizeCtx := context.WithoutCancel(ctx)
 	if err := pw.setContext(finalizeCtx); err != nil {
 		return err
+	}
+	if err := pw.validateFooterSchema(); err != nil {
+		return fmt.Errorf("validate footer schema: %w", err)
 	}
 	pw.stopped = true
 
@@ -61,17 +65,7 @@ func (pw *ParquetWriter) WriteStopWithContext(ctx context.Context) (retErr error
 		return fmt.Errorf("write bloom filters: %w", err)
 	}
 
-	// Set ColumnOrders so readers can correctly interpret min/max statistics.
-	// One TYPE_ORDER entry per leaf column, per the Parquet spec.
-	if pw.SchemaHandler != nil {
-		numCols := pw.SchemaHandler.GetColumnNum()
-		pw.Footer.ColumnOrders = make([]*parquet.ColumnOrder, numCols)
-		for i := range numCols {
-			pw.Footer.ColumnOrders[i] = &parquet.ColumnOrder{
-				TYPE_ORDER: parquet.NewTypeDefinedOrder(),
-			}
-		}
-	}
+	pw.setColumnOrders()
 
 	if pw.encryptionState != nil {
 		if pw.encryptionState.plaintextFooter {
@@ -114,6 +108,18 @@ func (pw *ParquetWriter) WriteStopWithContext(ctx context.Context) (retErr error
 	}
 
 	return nil
+}
+
+func (pw *ParquetWriter) setColumnOrders() {
+	// Set ColumnOrders so readers can correctly interpret min/max statistics.
+	// One TYPE_ORDER entry per leaf column, per the Parquet spec.
+	numCols := pw.SchemaHandler.GetColumnNum()
+	pw.Footer.ColumnOrders = make([]*parquet.ColumnOrder, numCols)
+	for i := range numCols {
+		pw.Footer.ColumnOrders[i] = &parquet.ColumnOrder{
+			TYPE_ORDER: parquet.NewTypeDefinedOrder(),
+		}
+	}
 }
 
 func (pw *ParquetWriter) finishWriteStop(ctx context.Context, err error) error {

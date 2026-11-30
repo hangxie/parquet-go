@@ -115,7 +115,7 @@ func main() {
 }
 ```
 
-`WriteStop` is idempotent after successful finalization. If finalization fails, the writer remains stopped and later `WriteStop` calls return an error stating that the file is incomplete instead of retrying non-idempotent footer writes.
+`WriteStop` is idempotent after successful finalization. If the footer schema fails validation, correct it and retry. A failure after finalization begins leaves the writer stopped. Later `WriteStop` calls report that the file is incomplete.
 
 ### Read a File
 
@@ -278,13 +278,13 @@ schema := arrow.NewSchema(
 
 Schema notes:
 
-Use `schema.NewSchemaHandlerFromSchemaListWithError` when constructing a handler from raw Parquet schema elements. It rejects empty lists, nil elements, negative child counts, missing children, and elements outside the root subtree. A root with zero children is valid. This checks tree completeness, not every Parquet schema rule; for example, it does not reject a primitive physical type that also declares children. `NewSchemaHandlerFromSchemaList` is deprecated and retains its unchecked behavior for compatibility.
+Use `schema.NewSchemaHandlerFromSchemaListWithError` when constructing a handler from raw Parquet schema elements. It rejects empty lists, nil elements, negative child counts, missing children, and elements outside the root subtree. This constructor accepts a physical type on a group. A root with zero children is valid, and primitive leaves may omit the child count or set it to zero. `NewSchemaHandlerFromSchemaList` is deprecated and retains its unchecked behavior for compatibility.
 
 When rebuilding an existing handler, use `NewSchemaHandlerFromSchemaHandlerWithError`; it also checks that every schema element has nonempty internal and external name information and rejects sibling fields sharing either name. The same names in different parent groups remain valid. `NewSchemaHandlerFromSchemaHandler` is deprecated and retains its existing behavior.
 
 `NewSchemaHandlerFromStruct` requires a pointer to a struct and returns an error for other inputs; typed nil struct pointers are accepted.
 
-Readers validate the footer schema even when a struct, JSON schema, or schema list is supplied; malformed files now return a schema error during opening.
+Readers check footer tree completeness even when a struct, JSON schema, or schema list is supplied. For compatibility, they treat nodes with children as groups even if the footer also declares a physical type. Writers reject a physical type on the root (even with zero children) or on any other node with children. To check a file for this violation, call `schema.ValidateGroupTypes(pr.Footer.Schema)`.
 
 - `InName` is the Go field name. `ExName` is the Parquet field name.
 - Avoid field names that differ only by first-letter case. Sibling fields must have distinct names: schema construction rejects two siblings sharing a Parquet name, or names that map to the same Go name, while the same name under different parent groups is allowed.

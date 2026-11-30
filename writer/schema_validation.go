@@ -6,8 +6,33 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/schematree"
 	"github.com/hangxie/parquet-go/v3/parquet"
+	"github.com/hangxie/parquet-go/v3/schema"
 )
+
+// validateFooterSchema checks the mutable footer and the names RenameSchema will write.
+func (pw *ParquetWriter) validateFooterSchema() error {
+	if pw.Footer == nil || pw.SchemaHandler == nil {
+		return fmt.Errorf("writer schema is not initialized")
+	}
+	sh := schema.SchemaHandler{SchemaElements: pw.Footer.Schema, Infos: pw.SchemaHandler.Infos}
+	if err := schematree.Validate(sh.SchemaElements); err != nil {
+		return err
+	}
+	if len(sh.Infos) != len(sh.SchemaElements) {
+		return fmt.Errorf("schema info count %d does not match element count %d", len(sh.Infos), len(sh.SchemaElements))
+	}
+	for i, info := range sh.Infos {
+		if info == nil {
+			return fmt.Errorf("schema info %d is nil", i)
+		}
+	}
+	if err := sh.ValidateUniqueNames(); err != nil {
+		return err
+	}
+	return schema.ValidateGroupTypes(sh.SchemaElements)
+}
 
 // validateSchemaForWrite rejects columns no value can be written into.
 func (pw *ParquetWriter) validateSchemaForWrite() error {
@@ -17,6 +42,9 @@ func (pw *ParquetWriter) validateSchemaForWrite() error {
 	// checked as each element is built, so those writers need no call of their own.
 	if pw.SchemaHandler == nil {
 		return nil
+	}
+	if err := schema.ValidateGroupTypes(pw.SchemaHandler.SchemaElements); err != nil {
+		return err
 	}
 	if err := pw.SchemaHandler.ValidateUniqueNames(); err != nil {
 		return err
