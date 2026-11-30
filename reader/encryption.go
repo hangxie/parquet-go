@@ -16,7 +16,7 @@ import (
 
 func (pr *ParquetReader) readEncryptedFooter(size uint32) error {
 	section := make([]byte, size)
-	if _, err := source.SeekWithContext(pr.context(), pr.PFile, -int64(8+size), io.SeekEnd); err != nil {
+	if _, err := source.SeekWithContext(pr.context(), pr.PFile, -(8 + int64(size)), io.SeekEnd); err != nil {
 		return fmt.Errorf("seek to encrypted footer section: %w", err)
 	}
 	if _, err := source.ReadFullWithContext(pr.context(), pr.PFile, section); err != nil {

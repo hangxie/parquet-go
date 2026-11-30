@@ -1,7 +1,10 @@
 package reader
 
 import (
+	"context"
+	"fmt"
 	"io"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -264,11 +267,116 @@ func TestReadIndexMissingAndErrors(t *testing.T) {
 	require.ErrorContains(t, err, "read encrypted index module")
 }
 
-func TestReadPlainIndexModuleSeekError(t *testing.T) {
+func TestReadIndexChecksRangeAgainstFileSize(t *testing.T) {
 	t.Parallel()
 
-	_, err := readPlainIndexModule(&indexFailSeeker{}, 0, 1)
-	require.ErrorContains(t, err, "seek to index offset")
+	key := []byte("0123456789abcdef")
+	algorithm := encryptionAlgorithm([]byte("prefix"), []byte("file-unique"))
+	file := serializeThrift(t, parquet.NewOffsetIndex())
+	// An encrypted module prefix claiming almost 4 GiB.
+	hugeModule := []byte{0xf0, 0xff, 0xff, 0xff}
+
+	readColumnIndex := func(pr *ParquetReader) error {
+		_, err := pr.ReadColumnIndexWithContext(context.Background(), 0, 0)
+		return err
+	}
+	readOffsetIndex := func(pr *ParquetReader) error {
+		_, err := pr.ReadOffsetIndexWithContext(context.Background(), 0, 0)
+		return err
+	}
+	negativeOffset := indexTestReader(file, false, nil, nil, 1, 0)
+	negativeOffset.Footer.RowGroups[0].Columns[0].ColumnIndexOffset = common.ToPtr(int64(-1))
+	unknownSize := indexTestReader(file, false, nil, nil, 0, int32(len(file)))
+	unknownSize.PFile = unknownSizeReader{unknownSize.PFile}
+
+	tests := map[string]struct {
+		reader *ParquetReader
+		read   func(*ParquetReader) error
+		errMsg string
+	}{
+		"plain-max-length": {
+			reader: indexTestReader(file, false, nil, nil, math.MaxInt32, 0),
+			read:   readColumnIndex,
+			errMsg: fmt.Sprintf("index at offset 0 with length 2147483647 exceeds file size %d", len(file)),
+		},
+		"plain-past-end": {
+			reader: indexTestReader(file, false, nil, nil, int32(len(file)), 1),
+			read:   readOffsetIndex,
+			errMsg: fmt.Sprintf("index at offset %d with length 1 exceeds file size %d", len(file), len(file)),
+		},
+		"plain-negative-offset": {
+			reader: negativeOffset,
+			read:   readColumnIndex,
+			errMsg: fmt.Sprintf("index at offset -1 with length 1 exceeds file size %d", len(file)),
+		},
+		"plain-fills-file": {
+			reader: indexTestReader(file, false, nil, nil, 0, int32(len(file))),
+			read:   readOffsetIndex,
+		},
+		"plain-unknown-size": {
+			reader: unknownSize,
+			read:   readOffsetIndex,
+		},
+		"encrypted-max-length": {
+			reader: indexTestReader(hugeModule, true, key, algorithm, math.MaxInt32, 0),
+			read:   readColumnIndex,
+			errMsg: "index at offset 0 with length 2147483647 exceeds file size 4",
+		},
+		// A zero length used to leave the module prefix unbounded.
+		"encrypted-zero-length": {
+			reader: indexTestReader(hugeModule, true, key, algorithm, 0, 0),
+			read:   readColumnIndex,
+			errMsg: "encrypted module too short: 0",
+		},
+		"encrypted-module-past-length": {
+			reader: indexTestReader(hugeModule, true, key, algorithm, 4, 0),
+			read:   readColumnIndex,
+			errMsg: "encrypted module length 4294967280 exceeds available bytes 0",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.read(tc.reader)
+			if tc.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.errMsg)
+		})
+	}
+}
+
+func TestReadIndexRangeIOErrors(t *testing.T) {
+	t.Parallel()
+
+	_, err := readIndexRange(&indexFailSeeker{}, 0, 1)
+	require.ErrorContains(t, err, "seek to end of file")
+
+	_, err = readIndexRange(&indexSizedSeeker{size: 1, failOffsetSeek: true}, 0, 1)
+	require.ErrorContains(t, err, "seek to index offset 0")
+
+	_, err = readIndexRange(&indexSizedSeeker{size: 1}, 0, 1)
+	require.ErrorContains(t, err, "read index module")
+}
+
+// indexSizedSeeker reports a file size but returns no data.
+type indexSizedSeeker struct {
+	indexFailSeeker
+	size           int64
+	failOffsetSeek bool
+}
+
+func (f *indexSizedSeeker) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return f.size + offset, nil
+	}
+	if f.failOffsetSeek {
+		return 0, io.ErrClosedPipe
+	}
+	return offset, nil
 }
 
 type indexFailSeeker struct{}

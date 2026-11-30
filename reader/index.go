@@ -159,7 +159,7 @@ func (pr *ParquetReader) readIndexModule(ctx context.Context, column *parquet.Co
 	contextFile := source.ReadSeekerWithContext{Ctx: ctx, ReadSeeker: pf}
 
 	if column.GetCryptoMetadata() == nil {
-		return readPlainIndexModule(contextFile, offset, length)
+		return readIndexRange(contextFile, offset, length)
 	}
 
 	algorithm := pr.encryptionAlgorithm()
@@ -174,10 +174,12 @@ func (pr *ParquetReader) readIndexModule(ctx context.Context, column *parquet.Co
 	if err != nil {
 		return nil, fmt.Errorf("resolve column key: %w", err)
 	}
-	if _, err := contextFile.Seek(offset, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("seek to index offset %d: %w", offset, err)
+	// Read the declared range so the module's length prefix can't run past it.
+	buf, err := readIndexRange(contextFile, offset, length)
+	if err != nil {
+		return nil, err
 	}
-	module, err := encryption.ReadModule(contextFile, int64(length))
+	module, err := encryption.DecodeModule(buf)
 	if err != nil {
 		return nil, fmt.Errorf("read encrypted index module: %w", err)
 	}
@@ -189,9 +191,18 @@ func (pr *ParquetReader) readIndexModule(ctx context.Context, column *parquet.Co
 	return plain, nil
 }
 
-func readPlainIndexModule(pf io.ReadSeeker, offset int64, length int32) ([]byte, error) {
+// readIndexRange reads length bytes at offset after checking the range fits in the file.
+func readIndexRange(pf io.ReadSeeker, offset int64, length int32) ([]byte, error) {
 	if length < 0 {
 		return nil, fmt.Errorf("negative index length: %d", length)
+	}
+	size, err := pf.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, fmt.Errorf("seek to end of file: %w", err)
+	}
+	// A size of 0 means the source doesn't know it.
+	if offset < 0 || (size > 0 && (offset > size || int64(length) > size-offset)) {
+		return nil, fmt.Errorf("index at offset %d with length %d exceeds file size %d", offset, length, size)
 	}
 	if _, err := pf.Seek(offset, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek to index offset %d: %w", offset, err)
