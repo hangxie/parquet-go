@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/schematree"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
@@ -131,7 +132,7 @@ func NewSchemaHandlerFromSchemaList(schemas []*parquet.SchemaElement) *SchemaHan
 
 // NewSchemaHandlerFromSchemaListWithError checks tree completeness and builds a handler; physical/group compatibility is not checked.
 func NewSchemaHandlerFromSchemaListWithError(schemas []*parquet.SchemaElement) (*SchemaHandler, error) {
-	if err := validateSchemaList(schemas); err != nil {
+	if err := schematree.Validate(schemas); err != nil {
 		return nil, err
 	}
 	return newSchemaHandlerFromSchemaList(schemas), nil

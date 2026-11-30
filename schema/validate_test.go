@@ -10,6 +10,33 @@ import (
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
+func TestValidateGroupTypes(t *testing.T) {
+	one := common.ToPtr(int32(1))
+	physical := common.ToPtr(parquet.Type_INT32)
+	for _, tc := range []struct {
+		name     string
+		elements []*parquet.SchemaElement
+		errMsg   string
+	}{
+		{"valid", []*parquet.SchemaElement{{Name: "root", NumChildren: one}, {Name: "group", NumChildren: one}, {Name: "leaf", Type: physical, NumChildren: common.ToPtr(int32(0))}}, ""},
+		{"untyped-empty-root", []*parquet.SchemaElement{{Name: "root"}}, ""},
+		{"typed-root-implicit-zero", []*parquet.SchemaElement{{Name: "root", Type: physical}}, "has physical type INT32"},
+		{"typed-root-explicit-zero", []*parquet.SchemaElement{{Name: "root", Type: physical, NumChildren: common.ToPtr(int32(0))}}, "has physical type INT32"},
+		{"typed-root", []*parquet.SchemaElement{{Name: "root", Type: physical, NumChildren: one}, {Name: "leaf", Type: physical}}, `element 0 ("root") has physical type INT32 and num_children 1`},
+		{"typed-group", []*parquet.SchemaElement{{Name: "root", NumChildren: one}, {Name: "group", Type: physical, NumChildren: one}, {Name: "leaf", Type: physical}}, `element 1 ("group") has physical type INT32 and num_children 1`},
+		{"nil-element", []*parquet.SchemaElement{nil}, "element 0 is nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateGroupTypes(tc.elements)
+			if tc.errMsg != "" {
+				require.ErrorContains(t, err, tc.errMsg)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestSchemaHandler_ValidateUniqueNames(t *testing.T) {
 	type nested struct {
 		X int32 `parquet:"name=x, type=INT32"`

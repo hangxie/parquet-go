@@ -35,6 +35,30 @@ func flbaSchemaList(length *int32) []*parquet.SchemaElement {
 	}
 }
 
+func TestWriterRejectsTypedEmptyRoot(t *testing.T) {
+	_, _, err := createTestParquetWriter([]*parquet.SchemaElement{{Name: "root", Type: common.ToPtr(parquet.Type_INT32)}})
+	require.ErrorContains(t, err, "has physical type INT32")
+}
+
+func TestWriterRejectsTypedGroups(t *testing.T) {
+	for _, i := range []int{0, 1} {
+		elements := []*parquet.SchemaElement{
+			{Name: "root", NumChildren: common.ToPtr(int32(1))},
+			{Name: "group", NumChildren: common.ToPtr(int32(1))},
+			{Name: "leaf", Type: common.ToPtr(parquet.Type_INT32)},
+		}
+		t.Run(elements[i].Name, func(t *testing.T) {
+			sh, err := schema.NewSchemaHandlerFromSchemaListWithError(elements)
+			require.NoError(t, err)
+			elements[i].Type = common.ToPtr(parquet.Type_INT32)
+			for _, obj := range []any{elements, sh} {
+				_, _, err := createTestParquetWriter(obj)
+				require.ErrorContains(t, err, "has physical type INT32")
+			}
+		})
+	}
+}
+
 func TestValidateSchemaForWrite(t *testing.T) {
 	type withLength struct {
 		V string `parquet:"name=V, type=FIXED_LEN_BYTE_ARRAY, length=4"`
