@@ -190,7 +190,19 @@ Common reader options:
 - `reader.WithMaxDecompressedSize`
 - `reader.WithMaxDecodedBatchBytes`
 
-Readers reject pages that exceed three limits, each defaulting to 256 MB: the stored page size (`reader.WithMaxPageSize`), the decoded page size including level bytes, whether or not the page is compressed (`reader.WithMaxDecompressedSize`), and the `DELTA_BYTE_ARRAY` and `DELTA_LENGTH_BYTE_ARRAY` value bytes decoded per batch (`reader.WithMaxDecodedBatchBytes`). Parquet sets no such limits, so a valid file with large pages or values can need a higher one. Each option takes a positive byte count, or `-1` to disable the limit, which is unsafe for untrusted files; `0` and other negative values are rejected. Page inspection methods that read page bodies, such as `ReadDictionaryPageValues`, apply the limits too; `GetAllPageHeaders` and `GetFirstDataPageHeader` skip plaintext page bodies without reading them, so they only check encrypted page lengths. Each error names the option that raises its limit. Disabling the page size limit does not lift the cap on null rows synthesized for a column chunk with no pages, which keeps its default because that row count comes from the footer.
+Each reader limit defaults to 256 MB. Parquet allows larger pages and values. If a read exceeds a configured limit, the error names the option you can raise.
+
+| Reader option | What it limits |
+| --- | --- |
+| `reader.WithMaxPageSize` | Bytes stored per page. |
+| `reader.WithMaxDecompressedSize` | Decoded bytes per page, including level bytes. Applies to compressed and uncompressed pages. |
+| `reader.WithMaxDecodedBatchBytes` | Value bytes decoded per batch for `DELTA_BYTE_ARRAY` and `DELTA_LENGTH_BYTE_ARRAY`. |
+
+- **Configuration.** Set a positive byte count or use `-1` to disable that limit. The reader rejects `0` and values below `-1`. Keep limits enabled for untrusted files.
+- **Page headers.** If decompressed output exceeds the size declared in the header, the reader rejects the page as invalid. This check also applies when the configured limit is disabled.
+- **Streaming decompression.** Gzip, Brotli, and framed LZ4 normally read one byte past the effective limit to detect excess output. With an unlimited effective size or an effective size of `math.MaxInt64`, they read directly to EOF. At `math.MaxInt64`, adding one would overflow.
+- **Page inspection.** Methods that read page bodies, such as `ReadDictionaryPageValues`, enforce the limits. `GetAllPageHeaders` and `GetFirstDataPageHeader` skip plaintext bodies and check only encrypted page lengths.
+- **Column chunks with no pages.** The reader uses the footer row count to synthesize null rows. Disabling `reader.WithMaxPageSize` keeps the default cap on those rows.
 
 Data pages are decoded incrementally in batches of at most 1,024 values. Encoded runs remain compressed between reads, so a small page declaring a large value count does not allocate a whole page of decoded levels or values. This also applies to pages processed during skips and preserves support for large, highly compressible pages. Requested rows, including all elements of a repeated row, still require memory proportional to the returned data. Batching does not bound total reader memory: encoded page and decompression buffers remain page-sized. BYTE_STREAM_SPLIT currently copies and retains the entire encoded section for byte-lane access (non-null value count × physical type width), after validating its size against the bytes present.
 

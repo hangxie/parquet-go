@@ -396,7 +396,7 @@ func TestHadoopLZ4Uncompress_NegativeLengths(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// A disabled limit leaves the length as the only bound on the
 			// allocation, so both are exercised.
-			for _, maxSize := range []int64{1 << 20, 0} {
+			for _, maxSize := range []int64{1 << 20, NoSizeLimit} {
 				_, err := hadoopLZ4Uncompress(tt.buf, maxSize)
 				require.ErrorIs(t, err, errNotHadoopLZ4)
 				require.Contains(t, err.Error(), "negative")

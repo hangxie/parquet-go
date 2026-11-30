@@ -258,6 +258,31 @@ func TestUncompressWithExpectedSize(t *testing.T) {
 	})
 }
 
+func TestDeclaredPageSizeLimit(t *testing.T) {
+	for method := range defaultCodecs {
+		t.Run(method.String(), func(t *testing.T) {
+			c := DefaultCompressor().WithMaxDecompressedSize(NoSizeLimit)
+			data := bytes.Repeat([]byte("page"), 1000)
+			buf, err := c.Compress(data, method)
+			require.NoError(t, err)
+			for _, limit := range []int64{0, 3} {
+				_, err := c.UncompressWithExpectedSize(buf, method, limit)
+				require.ErrorContains(t, err, "declared page size")
+				require.NotErrorIs(t, err, ErrDecompressedSizeExceeded)
+			}
+			_, err = c.UncompressWithExpectedSize(buf, method, -1)
+			require.ErrorContains(t, err, "negative")
+			for _, input := range [][]byte{data, {}} {
+				buf, err := c.Compress(input, method)
+				require.NoError(t, err)
+				got, err := c.UncompressWithExpectedSize(buf, method, int64(len(input)))
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(input, got))
+			}
+		})
+	}
+}
+
 func TestNewCompressor(t *testing.T) {
 	t.Run("default settings", func(t *testing.T) {
 		c, err := NewCompressor()
@@ -392,14 +417,14 @@ func Test_limitedReadAll(t *testing.T) {
 		data := []byte("hello world")
 		reader := bytes.NewReader(data)
 		_, err := limitedReadAll(reader, 5)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "decompressed data exceeds maximum size 5")
 		require.ErrorIs(t, err, ErrDecompressedSizeExceeded)
 	})
 
-	t.Run("zero limit means unlimited", func(t *testing.T) {
+	t.Run("disabled limit", func(t *testing.T) {
 		data := []byte("hello world")
 		reader := bytes.NewReader(data)
-		result, err := limitedReadAll(reader, 0)
+		result, err := limitedReadAll(reader, NoSizeLimit)
 		require.NoError(t, err)
 		require.Equal(t, data, result)
 	})
@@ -407,4 +432,12 @@ func Test_limitedReadAll(t *testing.T) {
 
 func TestErrDecompressedSizeExceededNamesOption(t *testing.T) {
 	require.ErrorContains(t, ErrDecompressedSizeExceeded, "reader.WithMaxDecompressedSize")
+}
+
+func TestZeroDecompressedSizeLimit(t *testing.T) {
+	c := DefaultCompressor().WithMaxDecompressedSize(0)
+	require.NoError(t, c.CheckSize(0))
+	require.ErrorIs(t, c.CheckSize(1), ErrDecompressedSizeExceeded)
+	_, err := c.UncompressWithExpectedSize([]byte("x"), parquet.CompressionCodec_UNCOMPRESSED, 1)
+	require.ErrorIs(t, err, ErrDecompressedSizeExceeded)
 }
