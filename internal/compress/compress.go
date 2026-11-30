@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 
 	"github.com/hangxie/parquet-go/v3/parquet"
@@ -19,6 +20,17 @@ const NoSizeLimit = -1
 
 // ErrDecompressedSizeExceeded is returned when decompressed data exceeds the configured limit.
 var ErrDecompressedSizeExceeded = errors.New("decompressed data size exceeds configured limit (see reader.WithMaxDecompressedSize)")
+
+type outputSizeError struct {
+	output string
+	limit  int64
+}
+
+func (e *outputSizeError) Error() string {
+	return fmt.Sprintf("%s exceeds maximum size %d: %v", e.output, e.limit, ErrDecompressedSizeExceeded)
+}
+
+func (e *outputSizeError) Unwrap() error { return ErrDecompressedSizeExceeded }
 
 // codec holds the compress/uncompress functions for a single codec.
 type codec struct {
@@ -136,7 +148,7 @@ func (c *Compressor) WithMaxDecompressedSize(size int64) *Compressor {
 
 // CheckSize rejects a decoded size over the decompressed size limit, for pages that skip decompression.
 func (c *Compressor) CheckSize(size int64) error {
-	if c.maxDecompressedSize > 0 && size > c.maxDecompressedSize {
+	if c.maxDecompressedSize >= 0 && size > c.maxDecompressedSize {
 		return fmt.Errorf("decoded page size %d exceeds maximum allowed size %d: %w", size, c.maxDecompressedSize, ErrDecompressedSizeExceeded)
 	}
 	return nil
@@ -159,17 +171,22 @@ func (c *Compressor) Uncompress(buf []byte, codec parquet.CompressionCodec) ([]b
 	return nil, fmt.Errorf("unsupported compress method: %v", codec)
 }
 
-// UncompressWithExpectedSize decompresses data and validates that the result
-// matches the expected size. This is useful when the expected size is known
-// from metadata (e.g., Parquet page headers).
+// UncompressWithExpectedSize bounds decompression by the declared size and checks for an exact match.
 func (c *Compressor) UncompressWithExpectedSize(buf []byte, codec parquet.CompressionCodec, expectedSize int64) ([]byte, error) {
-	if c.maxDecompressedSize > 0 && expectedSize > c.maxDecompressedSize {
+	if c.maxDecompressedSize >= 0 && expectedSize > c.maxDecompressedSize {
 		return nil, fmt.Errorf("expected decompressed size %d exceeds maximum allowed size %d: %w",
 			expectedSize, c.maxDecompressedSize, ErrDecompressedSizeExceeded)
 	}
 
-	result, err := c.Uncompress(buf, codec)
+	if expectedSize < 0 {
+		return nil, fmt.Errorf("negative expected decompressed size %d", expectedSize)
+	}
+	result, err := c.WithMaxDecompressedSize(expectedSize).Uncompress(buf, codec)
 	if err != nil {
+		var oversized *outputSizeError
+		if errors.As(err, &oversized) {
+			return nil, fmt.Errorf("uncompress %v: %s exceeds declared page size %d", codec, oversized.output, expectedSize)
+		}
 		return nil, fmt.Errorf("uncompress %v: %w", codec, err)
 	}
 
@@ -201,7 +218,7 @@ func UncompressWithExpectedSize(buf []byte, compressMethod parquet.CompressionCo
 // limitedReadAll reads from r until EOF or until maxSize bytes have been read.
 // It returns ErrDecompressedSizeExceeded if the data would exceed maxSize.
 func limitedReadAll(r io.Reader, maxSize int64) ([]byte, error) {
-	if maxSize <= 0 {
+	if maxSize < 0 || maxSize == math.MaxInt64 {
 		return io.ReadAll(r)
 	}
 
@@ -212,8 +229,7 @@ func limitedReadAll(r io.Reader, maxSize int64) ([]byte, error) {
 	}
 
 	if int64(len(data)) > maxSize {
-		return nil, fmt.Errorf("decompressed data (%d bytes) exceeds maximum size %d: %w",
-			len(data), maxSize, ErrDecompressedSizeExceeded)
+		return nil, &outputSizeError{"decompressed data", maxSize}
 	}
 
 	return data, nil

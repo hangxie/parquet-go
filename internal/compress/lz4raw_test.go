@@ -158,3 +158,13 @@ func TestLz4RawUncompressInvalidData(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "lz4 decompression")
 }
+
+func TestLz4RawTruncatedDeclaredPage(t *testing.T) {
+	c := DefaultCompressor()
+	buf, err := c.Compress([]byte("some text"), parquet.CompressionCodec_LZ4_RAW)
+	require.NoError(t, err)
+	_, err = c.UncompressWithExpectedSize(buf[:len(buf)-1], parquet.CompressionCodec_LZ4_RAW, 9)
+	require.ErrorContains(t, err, "invalid")
+	require.NotErrorIs(t, err, ErrDecompressedSizeExceeded)
+	require.NotContains(t, err.Error(), "WithMaxDecompressedSize")
+}

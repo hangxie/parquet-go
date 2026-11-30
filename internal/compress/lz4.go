@@ -136,9 +136,8 @@ func hadoopLZ4Uncompress(buf []byte, maxSize int64) ([]byte, error) {
 		}
 
 		total += blockLen
-		if maxSize > 0 && total > maxSize {
-			return nil, fmt.Errorf("decompressed data (%d bytes) exceeds maximum size %d: %w",
-				total, maxSize, ErrDecompressedSizeExceeded)
+		if maxSize >= 0 && total > maxSize {
+			return nil, &outputSizeError{fmt.Sprintf("decompressed data (%d bytes)", total), maxSize}
 		}
 
 		// The block declares its decompressed size, so grow it onto the result and

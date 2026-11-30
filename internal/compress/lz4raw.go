@@ -4,8 +4,8 @@
 package compress
 
 import (
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/pierrec/lz4/v4"
 
@@ -36,7 +36,7 @@ func lz4RawCompress(level lz4.CompressionLevel) func([]byte) ([]byte, error) {
 
 func lz4RawUncompress(buf []byte, maxSize int64) ([]byte, error) {
 	estimatedSize := max(int64(len(buf))*10, 1024)
-	if maxSize > 0 && estimatedSize > maxSize {
+	if maxSize >= 0 && estimatedSize > maxSize {
 		estimatedSize = maxSize
 	}
 
@@ -46,11 +46,13 @@ func lz4RawUncompress(buf []byte, maxSize int64) ([]byte, error) {
 		if err == nil && count >= 0 {
 			return res[:count], nil
 		}
-		if err != nil && strings.Contains(err.Error(), "too short") {
+		if errors.Is(err, lz4.ErrInvalidSourceShortBuffer) {
+			if estimatedSize == maxSize {
+				return nil, &outputSizeError{"invalid block or lz4 decompression output", maxSize}
+			}
 			estimatedSize *= 2
-			if maxSize > 0 && estimatedSize > maxSize {
-				return nil, fmt.Errorf("lz4 decompression would exceed maximum size %d: %w",
-					maxSize, ErrDecompressedSizeExceeded)
+			if maxSize >= 0 {
+				estimatedSize = min(estimatedSize, maxSize)
 			}
 			continue
 		}
