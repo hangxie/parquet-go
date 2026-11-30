@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
+	"github.com/hangxie/parquet-go/v3/source"
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 	"github.com/hangxie/parquet-go/v3/source/writerfile"
 	"github.com/hangxie/parquet-go/v3/writer"
@@ -517,6 +519,74 @@ func TestReadFooterTypedGroups(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadFooterChecksLengthAgainstFileSize(t *testing.T) {
+	t.Parallel()
+
+	valid := writeFooterRenamedColumnParquet(t)
+	intoHeaderMagic := append([]byte(nil), valid...)
+	binary.LittleEndian.PutUint32(intoHeaderMagic[len(intoHeaderMagic)-8:], uint32(len(valid)-11))
+
+	empty := rewriteFooter(t, valid, func(f *parquet.FileMetaData) {
+		f.NumRows = 0
+		f.RowGroups = nil
+	})
+	emptyFooterLen := int(binary.LittleEndian.Uint32(empty[len(empty)-8:]))
+	footerFillsFile := append([]byte("PAR1"), empty[len(empty)-8-emptyFooterLen:]...)
+
+	tests := map[string]struct {
+		data        []byte
+		unknownSize bool
+		errMsg      string
+	}{
+		// 8+length wraps as uint32 here, so the footer seek used to succeed.
+		"plain-length-wraps":  {data: []byte("PAR1\x00\x00\x00\x00\xfc\xff\xff\xffPAR1"), errMsg: "footer length 4294967292 exceeds the 4 bytes available in the file"},
+		"encrypted-length":    {data: []byte("PARE\x00\x00\x00\x00\x00\x00\x00\xf0PARE"), errMsg: "footer length 4026531840 exceeds the 4 bytes available in the file"},
+		"into-header-magic":   {data: intoHeaderMagic, errMsg: fmt.Sprintf("footer length %d exceeds the %d bytes available in the file", len(valid)-11, len(valid)-12)},
+		"footer-fills-file":   {data: footerFillsFile},
+		"no-room-for-footer":  {data: []byte("PAR1\x00\x00\x00\x00PAR1"), errMsg: "file too short for a footer: 12 bytes"},
+		"shorter-than-header": {data: []byte("PA\x00\x00\x00\x00PAR1"), errMsg: "file too short for a footer: 10 bytes"},
+		"unknown-size":        {data: valid, unknownSize: true},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var file source.ParquetFileReader = buffer.NewBufferReaderFromBytesNoAlloc(tc.data)
+			if tc.unknownSize {
+				file = unknownSizeReader{file}
+			}
+			_, err := NewParquetColumnReader(file, WithNP(1))
+			if tc.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.errMsg)
+		})
+	}
+}
+
+// unknownSizeReader mimics S3 without Content-Length: end-relative seeks return the offset given.
+type unknownSizeReader struct {
+	source.ParquetFileReader
+}
+
+func (r unknownSizeReader) Seek(offset int64, whence int) (int64, error) {
+	pos, err := r.ParquetFileReader.Seek(offset, whence)
+	if whence == io.SeekEnd {
+		return offset, err
+	}
+	return pos, err
+}
+
+func (r unknownSizeReader) Clone() (source.ParquetFileReader, error) {
+	file, err := r.ParquetFileReader.Clone()
+	if err != nil {
+		return nil, err
+	}
+	return unknownSizeReader{file}, nil
 }
 
 func TestReadFooterMalformedSchema(t *testing.T) {

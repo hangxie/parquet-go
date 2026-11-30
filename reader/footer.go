@@ -169,13 +169,25 @@ func (pr *ParquetReader) getFooterTail() (uint32, string, error) {
 	}
 
 	buf := make([]byte, 8)
-	if _, err := source.SeekWithContext(pr.context(), pr.PFile, -8, io.SeekEnd); err != nil {
+	tailOffset, err := source.SeekWithContext(pr.context(), pr.PFile, -8, io.SeekEnd)
+	if err != nil {
 		return 0, "", fmt.Errorf("seek to footer tail: %w", err)
 	}
 	if _, err := source.ReadFullWithContext(pr.context(), pr.PFile, buf); err != nil {
 		return 0, "", fmt.Errorf("read footer tail: %w", err)
 	}
-	return binary.LittleEndian.Uint32(buf[:4]), string(buf[4:]), nil
+	// Bound the footer before it is allocated; a negative tailOffset means the size is unknown.
+	size := binary.LittleEndian.Uint32(buf[:4])
+	if tailOffset >= 0 {
+		available := tailOffset - int64(len(common.MagicBytes))
+		if available <= 0 {
+			return 0, "", fmt.Errorf("file too short for a footer: %d bytes", tailOffset+int64(len(buf)))
+		}
+		if int64(size) > available {
+			return 0, "", fmt.Errorf("footer length %d exceeds the %d bytes available in the file", size, available)
+		}
+	}
+	return size, string(buf[4:]), nil
 }
 
 // ReadFooter reads and publishes the file footer once.
@@ -247,7 +259,7 @@ func validateRowCounts(footer *parquet.FileMetaData) error {
 }
 
 func (pr *ParquetReader) readPlainFooter(size uint32) error {
-	if _, err := source.SeekWithContext(pr.context(), pr.PFile, -int64(8+size), io.SeekEnd); err != nil {
+	if _, err := source.SeekWithContext(pr.context(), pr.PFile, -(8 + int64(size)), io.SeekEnd); err != nil {
 		return fmt.Errorf("seek to footer: %w", err)
 	}
 	pr.Footer = parquet.NewFileMetaData()
@@ -260,7 +272,7 @@ func (pr *ParquetReader) readPlainFooter(size uint32) error {
 	}
 
 	if pr.Footer.IsSetEncryptionAlgorithm() {
-		if _, err := source.SeekWithContext(pr.context(), pr.PFile, -int64(8+size), io.SeekEnd); err != nil {
+		if _, err := source.SeekWithContext(pr.context(), pr.PFile, -(8 + int64(size)), io.SeekEnd); err != nil {
 			return fmt.Errorf("seek to plaintext footer section: %w", err)
 		}
 		section := make([]byte, size)
