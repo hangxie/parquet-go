@@ -32,8 +32,9 @@ type ParquetReader struct {
 
 	ColumnBuffers map[string]*ColumnBufferType
 
-	// One reader can only read one type objects
-	ObjType        reflect.Type
+	// ObjType is the row type ReadByNumber unmarshals into.
+	ObjType reflect.Type
+	// ObjPartialType is the type of the latest ReadPartialByNumber prefix; setting it has no effect.
 	ObjPartialType reflect.Type
 
 	// Reader options.

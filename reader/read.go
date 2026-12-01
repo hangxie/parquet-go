@@ -107,14 +107,14 @@ func (pr *ParquetReader) ReadPartialByNumberWithContext(ctx context.Context, max
 		return nil, fmt.Errorf("negative maxReadNumber: %d", maxReadNumber)
 	}
 
-	var err error
-	if pr.ObjPartialType == nil {
-		if pr.ObjPartialType, err = pr.SchemaHandler.GetType(prefixPath); err != nil {
-			return nil, fmt.Errorf("get type for prefix: %w", err)
-		}
+	// Rebuilt per call because each prefix has its own type.
+	partialType, err := pr.SchemaHandler.GetType(prefixPath)
+	if err != nil {
+		return nil, fmt.Errorf("get type for prefix: %w", err)
 	}
+	pr.ObjPartialType = partialType
 
-	vs := reflect.MakeSlice(reflect.SliceOf(pr.ObjPartialType), maxReadNumber, maxReadNumber)
+	vs := reflect.MakeSlice(reflect.SliceOf(partialType), maxReadNumber, maxReadNumber)
 	res := reflect.New(vs.Type())
 	res.Elem().Set(vs)
 

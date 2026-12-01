@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,6 +181,70 @@ func TestParquetReader_ReadPartialByNumber(t *testing.T) {
 	_, err = pr.ReadPartialByNumber(-1, nameField)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "negative maxReadNumber")
+}
+
+type partialTypeRecord struct {
+	Small int32  `parquet:"name=small, type=INT32"`
+	Big   int64  `parquet:"name=big, type=INT64"`
+	Text  string `parquet:"name=text, type=BYTE_ARRAY, convertedtype=UTF8"`
+}
+
+func writePartialTypeFile(t *testing.T) []byte {
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), writerfile.NewWriterFile(&buf), new(partialTypeRecord), writer.WithNP(1))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(t.Context(), partialTypeRecord{Small: 1, Big: 5000000000, Text: "a"}))
+	require.NoError(t, pw.WriteWithContext(t.Context(), partialTypeRecord{Small: 2, Big: -1, Text: "b"}))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+	return buf.Bytes()
+}
+
+func openPartialTypeFile(t *testing.T, data []byte) *ParquetReader {
+	pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytesNoAlloc(data), nil, WithNP(1))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pr.ReadStopWithContext(context.Background())) })
+	return pr
+}
+
+func partialTypePath(name string) string {
+	return common.PathToStr([]string{common.ParGoRootExName, name})
+}
+
+func TestParquetReader_ReadPartialByNumber_TypeFollowsPrefix(t *testing.T) {
+	data := writePartialTypeFile(t)
+	expected := map[string][]any{
+		"small": {int32(1), int32(2)},
+		"big":   {int64(5000000000), int64(-1)},
+		"text":  {"a", "b"},
+	}
+	// Each prefix is read once per reader because a read advances its columns.
+	testCases := map[string][]string{
+		"int64-after-int32":  {"small", "big"},
+		"string-after-int32": {"small", "text"},
+		"three-prefixes":     {"small", "big", "text"},
+		"numbers-after-text": {"text", "big", "small"},
+	}
+
+	for name, prefixes := range testCases {
+		t.Run(name, func(t *testing.T) {
+			pr := openPartialTypeFile(t, data)
+			for _, prefix := range prefixes {
+				got, err := pr.ReadPartialByNumberWithContext(t.Context(), 2, partialTypePath(prefix))
+				require.NoError(t, err)
+				require.Equal(t, expected[prefix], got)
+				require.Equal(t, reflect.TypeOf(expected[prefix][0]), pr.ObjPartialType)
+			}
+		})
+	}
+}
+
+func TestParquetReader_ReadPartial_NamedType(t *testing.T) {
+	type customerID int64
+	pr := openPartialTypeFile(t, writePartialTypeFile(t))
+
+	ids := make([]customerID, 10)
+	require.NoError(t, pr.ReadPartialWithContext(t.Context(), &ids, partialTypePath("big")))
+	require.Equal(t, []customerID{5000000000, -1}, ids)
 }
 
 func TestParquetReader_ReadByNumber_Negative(t *testing.T) {
