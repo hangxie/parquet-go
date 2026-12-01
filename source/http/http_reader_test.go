@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -57,54 +60,95 @@ func TestHttpReader_ReadContextCancellation(t *testing.T) {
 // Mock data for testing
 var testData = []byte("Hello, this is test data for HTTP reader testing with parquet file content simulation")
 
+// testSize is len(testData) as it appears in a Content-Range header.
+var testSize = strconv.Itoa(len(testData))
+
 // Helper function to create a test HTTP server that supports range requests
 func createTestServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(serveRange))
+}
+
+// serveRange answers a single-range request for testData.
+func serveRange(w http.ResponseWriter, r *http.Request) {
+	rangeHeader := r.Header.Get("Range")
+
+	if rangeHeader == "" {
+		// No range header - return full content
+		w.Header().Set("Content-Length", strconv.Itoa(len(testData)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(testData)
+		return
+	}
+
+	// Parse range header: "bytes=start-end"
+	rangeStr := strings.TrimPrefix(rangeHeader, "bytes=")
+	parts := strings.Split(rangeStr, "-")
+	if len(parts) != 2 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	start, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	end, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	// Validate range
+	if start < 0 || end >= int64(len(testData)) || start > end {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+
+	// Set range response headers
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(testData)))
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	w.WriteHeader(http.StatusPartialContent)
+
+	// Write the requested range
+	_, _ = w.Write(testData[start : end+1])
+}
+
+// createProbedServer answers the first request, the constructor's size probe, and hands every later request to respond.
+func createProbedServer(respond http.HandlerFunc) *httptest.Server {
+	// Counting rather than matching the probe's range keeps a one-byte read at offset 0 on respond.
+	var probed atomic.Bool
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rangeHeader := r.Header.Get("Range")
-
-		if rangeHeader == "" {
-			// No range header - return full content
-			w.Header().Set("Content-Length", strconv.Itoa(len(testData)))
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(testData)
+		if probed.CompareAndSwap(false, true) {
+			serveRange(w, r)
 			return
 		}
-
-		// Parse range header: "bytes=start-end"
-		rangeStr := strings.TrimPrefix(rangeHeader, "bytes=")
-		parts := strings.Split(rangeStr, "-")
-		if len(parts) != 2 {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-
-		start, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-
-		end, err := strconv.ParseInt(parts[1], 10, 64)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-
-		// Validate range
-		if start < 0 || end >= int64(len(testData)) || start > end {
-			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-
-		// Set range response headers
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(testData)))
-		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-		w.WriteHeader(http.StatusPartialContent)
-
-		// Write the requested range
-		_, _ = w.Write(testData[start : end+1])
+		respond(w, r)
 	}))
 }
+
+// rangeResponse answers 206 with contentRange and body, declaring contentLength, or chunked when it is negative.
+func rangeResponse(contentRange string, body []byte, contentLength int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if contentRange != "" {
+			w.Header().Set("Content-Range", contentRange)
+		}
+		if contentLength >= 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(contentLength))
+		}
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(body)
+		if contentLength < 0 {
+			// Flushing before the handler returns stops the server from adding a Content-Length.
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Helper function to create a test HTTP server that does NOT support range requests
 func createNonRangeServer() *httptest.Server {
@@ -334,55 +378,23 @@ func TestHttpReader_ReadMultiple(t *testing.T) {
 }
 
 func TestHttpReader_Seek(t *testing.T) {
+	size := int64(len(testData))
 	tests := []struct {
-		name           string
-		offset         int64
-		whence         int
-		expectedOffset int64 // -1 means calculate dynamically
-		errMsg         string
+		name   string
+		offset int64
+		whence int
+		want   int64
+		errMsg string
 	}{
-		{
-			name:           "seek_from_start",
-			offset:         10,
-			whence:         io.SeekStart,
-			expectedOffset: 10,
-			errMsg:         "",
-		},
-		{
-			name:           "seek_current",
-			offset:         5,
-			whence:         io.SeekCurrent,
-			expectedOffset: 5, // Will be adjusted in test
-			errMsg:         "",
-		},
-		{
-			name:           "seek_from_end",
-			offset:         -10,
-			whence:         io.SeekEnd,
-			expectedOffset: -1, // Will be calculated as len(testData) - 10
-			errMsg:         "",
-		},
-		{
-			name:           "seek_negative_offset_clamped",
-			offset:         -100,
-			whence:         io.SeekStart,
-			expectedOffset: 0,
-			errMsg:         "",
-		},
-		{
-			name:           "seek_beyond_end_clamped",
-			offset:         int64(len(testData)) + 100,
-			whence:         io.SeekStart,
-			expectedOffset: -1, // Will be calculated as len(testData)
-			errMsg:         "",
-		},
-		{
-			name:           "invalid_whence",
-			offset:         0,
-			whence:         999,
-			expectedOffset: 0,
-			errMsg:         "unknown whence",
-		},
+		{name: "seek_from_start", offset: 10, whence: io.SeekStart, want: 10},
+		{name: "seek_current", offset: 5, whence: io.SeekCurrent, want: 25},
+		{name: "seek_from_end", offset: -10, whence: io.SeekEnd, want: size - 10},
+		{name: "seek_to_end", offset: 0, whence: io.SeekEnd, want: size},
+		{name: "negative_from_start", offset: -1, whence: io.SeekStart, errMsg: "invalid offset -1"},
+		{name: "negative_from_current", offset: -21, whence: io.SeekCurrent, errMsg: "invalid offset -1"},
+		{name: "beyond_end_from_start", offset: size + 1, whence: io.SeekStart, errMsg: "invalid offset"},
+		{name: "beyond_end_from_end", offset: 1, whence: io.SeekEnd, errMsg: "invalid offset"},
+		{name: "invalid_whence", offset: 0, whence: 999, errMsg: "unknown whence"},
 	}
 
 	server := createTestServer()
@@ -393,35 +405,19 @@ func TestHttpReader_Seek(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Reset reader position for each test
-			if tt.name != "seek_current" {
-				_, _ = reader.Seek(0, io.SeekStart)
-			} else {
-				// For seek_current test, start at position 10
-				_, _ = reader.Seek(10, io.SeekStart)
-				tt.expectedOffset = 15 // 10 + 5
-			}
+			const start = 20
+			_, err := reader.Seek(start, io.SeekStart)
+			require.NoError(t, err)
 
-			offset, err := reader.Seek(tt.offset, tt.whence)
-
+			got, err := reader.Seek(tt.offset, tt.whence)
 			if tt.errMsg != "" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.errMsg)
-			} else {
-				require.NoError(t, err)
-
-				expectedOff := tt.expectedOffset
-				if expectedOff == -1 {
-					switch tt.name {
-					case "seek_from_end":
-						expectedOff = int64(len(testData)) - 10
-					case "seek_beyond_end_clamped":
-						expectedOff = int64(len(testData))
-					}
-				}
-
-				require.Equal(t, expectedOff, offset)
+				require.ErrorContains(t, err, tt.errMsg)
+				require.Equal(t, int64(start), reader.(*httpReader).offset, "a failed seek must not move the reader")
+				return
 			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.want, reader.(*httpReader).offset)
 		})
 	}
 }
@@ -501,7 +497,7 @@ func TestNewHttpReader(t *testing.T) {
 			dedicatedTransport: false,
 			ignoreTLS:          false,
 			extraHeaders:       nil,
-			errMsg:             "format is unknown",
+			errMsg:             "invalid Content-Range",
 		},
 		{
 			name: "no_range_support",
@@ -523,7 +519,7 @@ func TestNewHttpReader(t *testing.T) {
 			dedicatedTransport: false,
 			ignoreTLS:          false,
 			extraHeaders:       nil,
-			errMsg:             "parse data size from",
+			errMsg:             "invalid Content-Range",
 		},
 	}
 
@@ -550,6 +546,57 @@ func TestNewHttpReader(t *testing.T) {
 					_ = source.ParquetFileReader(reader)
 				}
 			}
+		})
+	}
+}
+
+func TestNewHttpReader_ProbeResponse(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		contentRange string
+		extraRange   string // a second Content-Range value, when set
+		body         string
+		wantSize     int64
+		errMsg       string
+	}{
+		{name: "exact_range", status: http.StatusPartialContent, contentRange: "bytes 0-0/85", body: "x", wantSize: 85},
+		{name: "longer_range", status: http.StatusPartialContent, contentRange: "bytes 0-84/85", body: strings.Repeat("x", 85), wantSize: 85},
+		{name: "mixed_case_unit", status: http.StatusPartialContent, contentRange: "Bytes 0-0/85", body: "x", wantSize: 85},
+		{name: "body_shorter_than_range", status: http.StatusPartialContent, contentRange: "bytes 0-84/85", body: "x", errMsg: "Content-Length 1 does not match"},
+		{name: "error_status", status: http.StatusForbidden, contentRange: "bytes 0-0/85", body: "<Error>AccessDenied</Error>", errMsg: "HTTP status 403"},
+		{name: "range_ignored", status: http.StatusOK, contentRange: "bytes 0-0/85", body: "x", errMsg: "does not support range"},
+		{name: "empty_object", status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */0", errMsg: "HTTP status 416"},
+		{name: "no_unit", status: http.StatusPartialContent, contentRange: "garbage/85", errMsg: "invalid Content-Range"},
+		{name: "negative_size", status: http.StatusPartialContent, contentRange: "bytes 0-0/-1", errMsg: "invalid Content-Range"},
+		{name: "zero_size", status: http.StatusPartialContent, contentRange: "bytes 0-0/0", errMsg: "invalid Content-Range"},
+		{name: "unknown_size", status: http.StatusPartialContent, contentRange: "bytes 0-0/*", errMsg: "has no object size"},
+		{name: "wrong_start", status: http.StatusPartialContent, contentRange: "bytes 5-5/85", errMsg: "starts at 5"},
+		{name: "two_content_ranges", status: http.StatusPartialContent, contentRange: "bytes 0-0/85", extraRange: "bytes 0-0/120", body: "x", errMsg: "2 Content-Range headers"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Range", tt.contentRange)
+				if tt.extraRange != "" {
+					w.Header().Add("Content-Range", tt.extraRange)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			// A presigned URL carries credentials in its path and query, which errors must not repeat.
+			reader, err := NewHttpReader(server.URL+"/key.parquet?X-Amz-Signature=secret", false, false, nil)
+			if tt.errMsg != "" {
+				require.ErrorContains(t, err, tt.errMsg)
+				require.NotContains(t, err.Error(), "key.parquet")
+				require.NotContains(t, err.Error(), "secret")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantSize, reader.(*httpReader).size)
 		})
 	}
 }
@@ -652,33 +699,253 @@ func TestHttpReader_ReadWithExtraHeaders(t *testing.T) {
 	require.Equal(t, "Bearer test-token", receivedHeaders.Get("Authorization"))
 }
 
-func TestHttpReader_ReadBeyondSize(t *testing.T) {
-	// Server lies about file size but returns more data than expected,
-	// causing offset to exceed the reported size.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Range", "bytes 0-0/5")
-		w.WriteHeader(http.StatusPartialContent)
-		// Return 3 bytes even though only 1 was implied by the range
-		_, _ = w.Write([]byte("xyz"))
-	}))
+func TestHttpReader_ReadRejectsBadResponses(t *testing.T) {
+	partial := func(contentRange string, body []byte) http.HandlerFunc {
+		return rangeResponse(contentRange, body, len(body))
+	}
+	chunked := func(contentRange string, body []byte) http.HandlerFunc {
+		return rangeResponse(contentRange, body, -1)
+	}
+	tests := []struct {
+		name    string
+		respond http.HandlerFunc
+		err     error
+		errMsg  string
+	}{
+		{
+			name: "error_status",
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("<Error>AccessDenied</Error>"))
+			},
+			errMsg: "unexpected HTTP status 403",
+		},
+		{
+			name: "range_ignored",
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(testData)
+			},
+			errMsg: "unexpected HTTP status 200",
+		},
+		{name: "missing_content_range", respond: partial("", testData[10:15]), errMsg: `invalid Content-Range ""`},
+		{name: "wrong_unit", respond: partial("items 10-14/"+testSize, testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "missing_size", respond: partial("bytes 10-14", testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "unparseable_end", respond: partial("bytes 10-x/"+testSize, testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "end_before_start", respond: partial("bytes 10-9/"+testSize, testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "signed_position", respond: partial("bytes +10-14/"+testSize, testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "end_beyond_total", respond: partial("bytes 10-14/12", testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "end_at_total", respond: partial("bytes 10-14/14", testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "unparseable_total", respond: partial("bytes 10-14/x", testData[10:15]), errMsg: "invalid Content-Range"},
+		{name: "total_changed", respond: partial("bytes 10-14/120", testData[10:15]), errMsg: "reports size 120, want " + testSize},
+		{name: "unknown_total_past_size", respond: partial("bytes 10-"+testSize+"/*", testData[10:]), errMsg: "past size " + testSize},
+		{name: "unknown_total_max_last_byte", respond: partial("bytes 10-9223372036854775807/*", testData[10:]), errMsg: "past size " + testSize},
+		{name: "wrong_start", respond: partial("bytes 0-4/"+testSize, testData[0:5]), errMsg: "starts at 0"},
+		{
+			name: "two_content_ranges",
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Add("Content-Range", "bytes 10-14/"+testSize)
+				w.Header().Add("Content-Range", "bytes 20-24/"+testSize)
+				w.Header().Set("Content-Length", "5")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(testData[20:25])
+			},
+			errMsg: "2 Content-Range headers",
+		},
+		{name: "body_longer_than_range", respond: partial("bytes 10-14/"+testSize, testData[10:20]), errMsg: "Content-Length 10 does not match"},
+		{name: "body_shorter_than_range", respond: partial("bytes 10-20/"+testSize, testData[10:15]), errMsg: "Content-Length 5 does not match"},
+		{name: "empty_body", respond: partial("bytes 10-14/"+testSize, nil), errMsg: "Content-Length 0 does not match"},
+		// The server declares the whole range but disconnects after the bytes the read needs.
+		{name: "truncated_longer_range", respond: rangeResponse("bytes 10-20/"+testSize, testData[10:15], 11), err: io.ErrUnexpectedEOF},
+		{name: "chunked_body_longer_than_range", respond: chunked("bytes 10-14/"+testSize, testData[10:20]), errMsg: "body is longer than the 5 bytes"},
+		{name: "chunked_body_shorter_than_range", respond: chunked("bytes 10-20/"+testSize, testData[10:15]), err: io.ErrUnexpectedEOF},
+		{name: "chunked_body_shorter_than_read", respond: chunked("bytes 10-14/"+testSize, testData[10:13]), err: io.ErrUnexpectedEOF},
+		{name: "chunked_empty_body", respond: chunked("bytes 10-14/"+testSize, nil), err: io.ErrUnexpectedEOF},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := createProbedServer(tt.respond)
+			defer server.Close()
+
+			reader, err := NewHttpReader(server.URL, false, false, nil)
+			require.NoError(t, err)
+			_, err = reader.Seek(10, io.SeekStart)
+			require.NoError(t, err)
+
+			n, err := reader.Read(make([]byte, 5))
+			if tt.err != nil {
+				require.ErrorIs(t, err, tt.err)
+			} else {
+				require.ErrorContains(t, err, tt.errMsg)
+			}
+			require.Zero(t, n)
+			require.Equal(t, int64(10), reader.(*httpReader).offset)
+		})
+	}
+}
+
+func TestHttpReader_ReadServedRangeLength(t *testing.T) {
+	tests := []struct {
+		name         string
+		offset       int64
+		contentRange string
+		body         []byte
+		chunked      bool
+		want         []byte
+	}{
+		{name: "shorter_than_requested", offset: 10, contentRange: "bytes 10-12/" + testSize, body: testData[10:13], want: testData[10:13]},
+		{name: "longer_than_requested", offset: 10, contentRange: "bytes 10-20/" + testSize, body: testData[10:21], want: testData[10:15]},
+		{name: "unknown_total", offset: 10, contentRange: "bytes 10-14/*", body: testData[10:15], want: testData[10:15]},
+		{name: "unknown_total_at_last_byte", offset: 80, contentRange: "bytes 80-84/*", body: testData[80:], want: testData[80:]},
+		{name: "mixed_case_unit", offset: 10, contentRange: "Bytes 10-14/" + testSize, body: testData[10:15], want: testData[10:15]},
+		{name: "upper_case_unit", offset: 10, contentRange: "BYTES 10-14/" + testSize, body: testData[10:15], want: testData[10:15]},
+		{name: "chunked_exact", offset: 10, contentRange: "bytes 10-14/" + testSize, body: testData[10:15], chunked: true, want: testData[10:15]},
+		{name: "chunked_shorter_than_requested", offset: 10, contentRange: "bytes 10-12/" + testSize, body: testData[10:13], chunked: true, want: testData[10:13]},
+		{name: "chunked_longer_than_requested", offset: 10, contentRange: "bytes 10-20/" + testSize, body: testData[10:21], chunked: true, want: testData[10:15]},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contentLength := len(tt.body)
+			if tt.chunked {
+				contentLength = -1
+			}
+			server := createProbedServer(rangeResponse(tt.contentRange, tt.body, contentLength))
+			defer server.Close()
+
+			reader, err := NewHttpReader(server.URL, false, false, nil)
+			require.NoError(t, err)
+			_, err = reader.Seek(tt.offset, io.SeekStart)
+			require.NoError(t, err)
+
+			buf := make([]byte, 5)
+			n, err := reader.Read(buf)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, buf[:n])
+			require.Equal(t, tt.offset+int64(n), reader.(*httpReader).offset)
+		})
+	}
+}
+
+func TestHttpReader_ReadOneByteAtStart(t *testing.T) {
+	// This read sends the same Range as the constructor's probe, so its bad response must still reach the reader.
+	server := createProbedServer(rangeResponse("bytes 1-1/"+testSize, testData[1:2], 1))
 	defer server.Close()
 
 	reader, err := NewHttpReader(server.URL, false, false, nil)
 	require.NoError(t, err)
 
-	// Seek to offset 4 (near end of reported size 5)
-	_, err = reader.Seek(4, io.SeekStart)
+	n, err := reader.Read(make([]byte, 1))
+	require.ErrorContains(t, err, "starts at 1")
+	require.Zero(t, n)
+}
+
+func TestHttpReader_ReadPastDeclaredLength(t *testing.T) {
+	// An HTTP/2 server can send more DATA than its Content-Length. Go's
+	// transport reports that only on a read after the declared bytes, and an
+	// HTTP/1 test server cannot send it at all, so a fake transport stands in.
+	tests := []struct {
+		name   string
+		body   io.Reader
+		errMsg string
+	}{
+		{name: "extra_bytes", body: bytes.NewReader(testData[10:16]), errMsg: "body is longer than the 5 bytes"},
+		{
+			name:   "transport_error",
+			body:   io.MultiReader(bytes.NewReader(testData[10:15]), iotest.ErrReader(errors.New("server replied with more than declared Content-Length"))),
+			errMsg: "more than declared Content-Length",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			probed := false
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				resp := &http.Response{StatusCode: http.StatusPartialContent, Header: http.Header{}, Request: r}
+				if !probed {
+					probed = true
+					resp.Header.Set("Content-Range", "bytes 0-0/"+testSize)
+					resp.ContentLength, resp.Body = 1, io.NopCloser(bytes.NewReader(testData[:1]))
+					return resp, nil
+				}
+				resp.Header.Set("Content-Range", "bytes 10-14/"+testSize)
+				resp.ContentLength, resp.Body = 5, io.NopCloser(tt.body)
+				return resp, nil
+			})}
+
+			reader, err := NewHttpReaderWithClient("http://example.test/key.parquet", client, nil)
+			require.NoError(t, err)
+			_, err = reader.Seek(10, io.SeekStart)
+			require.NoError(t, err)
+
+			n, err := reader.Read(make([]byte, 5))
+			require.ErrorContains(t, err, tt.errMsg)
+			require.Zero(t, n)
+			require.Equal(t, int64(10), reader.(*httpReader).offset)
+		})
+	}
+}
+
+func TestHttpReader_ReadWithoutRequest(t *testing.T) {
+	tests := []struct {
+		name   string
+		offset int64
+		whence int
+		buf    []byte
+		err    error
+	}{
+		{name: "at_end", offset: 0, whence: io.SeekEnd, buf: make([]byte, 10), err: io.EOF},
+		{name: "empty_buffer_at_end", offset: 0, whence: io.SeekEnd, buf: nil, err: io.EOF},
+		{name: "empty_buffer", offset: 10, whence: io.SeekStart, buf: nil, err: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				serveRange(w, r)
+			}))
+			defer server.Close()
+
+			reader, err := NewHttpReader(server.URL, false, false, nil)
+			require.NoError(t, err)
+			_, err = reader.Seek(tt.offset, tt.whence)
+			require.NoError(t, err)
+
+			n, err := reader.Read(tt.buf)
+			require.Equal(t, tt.err, err) // io.EOF must not be wrapped
+			require.Zero(t, n)
+			require.Equal(t, int32(1), requests.Load(), "only the constructor's probe should reach the server")
+		})
+	}
+}
+
+func TestHttpReader_ReadPastEnd(t *testing.T) {
+	server := createTestServer()
+	defer server.Close()
+
+	reader, err := NewHttpReader(server.URL, false, false, nil)
+	require.NoError(t, err)
+	_, err = reader.Seek(-3, io.SeekEnd)
 	require.NoError(t, err)
 
-	// Read: server returns 3 bytes into a 10-byte buffer, io.ReadFull returns ErrUnexpectedEOF
+	// The request is capped at the remaining bytes, so the server sees a satisfiable range.
 	buf := make([]byte, 10)
 	n, err := reader.Read(buf)
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	require.Equal(t, 3, n)
+	require.NoError(t, err)
+	require.Equal(t, testData[len(testData)-3:], buf[:n])
 
-	// Verify offset was clamped to size (5)
-	hr := reader.(*httpReader)
-	require.Equal(t, hr.size, hr.offset)
+	n, err = reader.Read(buf)
+	require.Equal(t, io.EOF, err)
+	require.Zero(t, n)
+
+	_, err = reader.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, testData, data)
 }
 
 func TestHttpReader_ReadServerDown(t *testing.T) {
@@ -699,7 +966,6 @@ func TestHttpReader_ReadServerDown(t *testing.T) {
 func TestNewHttpReader_ConcurrentSafety(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Accept-Ranges", "bytes")
-		w.Header().Set("Content-Length", "1000")
 		w.Header().Set("Content-Range", "bytes 0-0/1000")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write([]byte("x"))
