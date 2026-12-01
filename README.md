@@ -62,6 +62,18 @@ parquet-go builds with the latest Go toolchain and is guaranteed to stay compati
 
 `common.FuncTable.MinMaxSize` now returns `(any, any, int64)` so page size estimates remain exact for individual values of 2 GiB or larger. Custom `FuncTable` implementations must change their size return type from `int32` to `int64`; callers storing the returned size must also use `int64`. For string-backed values, return `int64(len(value))` without an intermediate `int32` conversion. The encoders and page headers continue to reject values that exceed Parquet’s 32-bit limits.
 
+`ReadPartialByNumber` now builds its result type from `prefixPath` on every call, so each prefix gets its own type. Setting `ParquetReader.ObjPartialType` no longer changes the result; the field only reports the type of the latest call. To read into your own type, such as `type CustomerID int64`, size a slice and pass it to `ReadPartialWithContext`:
+
+```go
+ids := make([]CustomerID, 100)
+prefix := common.PathToStr([]string{"parquet_go_root", "customer_id"})
+if err := pr.ReadPartialWithContext(ctx, &ids, prefix); err != nil {
+    log.Fatal(err)
+}
+```
+
+The read shortens `ids` to the rows it returned.
+
 ## Quick Start
 
 ### Write a File
