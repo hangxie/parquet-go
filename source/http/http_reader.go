@@ -3,11 +3,10 @@ package http
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/source"
 )
@@ -57,20 +56,33 @@ func NewHttpReaderWithClientAndContext(ctx context.Context, uri string, client *
 		_ = resp.Body.Close()
 	}()
 
-	// retrieve size
-	contentRange := resp.Header.Values(contentRangeHeader)
-	if len(contentRange) == 0 {
-		return nil, fmt.Errorf("remote [%s] does not support range", uri)
+	// Name only the host: a presigned URL's path and query can carry usable credentials.
+	host := req.URL.Host
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+	case http.StatusOK:
+		return nil, fmt.Errorf("remote [%s] does not support range", host)
+	default:
+		return nil, fmt.Errorf("remote [%s] answered the size probe with HTTP status %d", host, resp.StatusCode)
 	}
 
-	tmp := strings.Split(contentRange[0], "/")
-	if len(tmp) != 2 {
-		return nil, fmt.Errorf("%s format is unknown: %s", contentRangeHeader, contentRange[0])
-	}
-
-	size, err := strconv.ParseInt(tmp[1], 10, 64)
+	// Every later read is checked against this size, so it must be known and start at byte 0.
+	value, err := contentRangeValue(resp)
 	if err != nil {
-		return nil, fmt.Errorf("parse data size from %s: %s", contentRangeHeader, contentRange[0])
+		return nil, fmt.Errorf("remote [%s]: %w", host, err)
+	}
+	first, last, size, err := parseContentRange(value)
+	switch {
+	case err != nil:
+	case first != 0:
+		err = fmt.Errorf("%s %q starts at %d", contentRangeHeader, value, first)
+	case size == unknownSize:
+		err = fmt.Errorf("%s %q has no object size", contentRangeHeader, value)
+	default:
+		err = checkContentLength(resp, first, last)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("remote [%s]: %w", host, err)
 	}
 
 	return &httpReader{
@@ -133,24 +145,21 @@ func (r httpReader) CloneContext(ctx context.Context) (source.ParquetFileReader,
 	return r.Clone()
 }
 
-func (r *httpReader) Seek(offset int64, pos int) (int64, error) {
-	switch pos {
+func (r *httpReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
 	case io.SeekStart:
-		r.offset = offset
 	case io.SeekCurrent:
-		r.offset += offset
+		offset += r.offset
 	case io.SeekEnd:
-		r.offset = r.size + offset
+		offset += r.size
 	default:
-		return 0, fmt.Errorf("unknown whence: %d", pos)
+		return 0, fmt.Errorf("unknown whence: %d", whence)
 	}
 
-	if r.offset < 0 {
-		r.offset = 0
-	} else if r.offset >= r.size {
-		r.offset = r.size
+	if offset < 0 || offset > r.size {
+		return 0, fmt.Errorf("invalid offset %d for size %d", offset, r.size)
 	}
-
+	r.offset = offset
 	return r.offset, nil
 }
 
@@ -159,6 +168,17 @@ func (r *httpReader) Read(b []byte) (int, error) {
 }
 
 func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
+	if r.offset >= r.size {
+		return 0, io.EOF
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	// A range past the end would get a 416, so ask only for what is left.
+	if remaining := r.size - r.offset; int64(len(b)) > remaining {
+		b = b[:remaining]
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url, nil)
 	if err != nil {
 		return 0, err
@@ -167,7 +187,7 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 	for k, v := range r.extraHeaders {
 		req.Header.Add(k, v)
 	}
-	req.Header.Add(rangeHeader, fmt.Sprintf(rangeFormat, r.offset, r.offset+int64(len(b)-1)))
+	req.Header.Add(rangeHeader, fmt.Sprintf(rangeFormat, r.offset, r.offset+int64(len(b))-1))
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		return 0, err
@@ -176,13 +196,78 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 		_ = resp.Body.Close()
 	}()
 
-	n, err := io.ReadFull(resp.Body, b)
-
-	r.offset += int64(n)
-	if r.offset > r.size {
-		r.offset = r.size
+	last, err := r.checkRangeResponse(resp)
+	if err != nil {
+		return 0, err
 	}
-	return n, err
+	served := last - r.offset + 1
+	if served < int64(len(b)) {
+		b = b[:served]
+	}
+
+	if err := readRange(resp.Body, b, served); err != nil {
+		return 0, fmt.Errorf("range read at offset %d: %w", r.offset, err)
+	}
+	r.offset += int64(len(b))
+	return len(b), nil
+}
+
+// readRange fills b from body and checks the body's length against the served range.
+func readRange(body io.Reader, b []byte, served int64) error {
+	if _, err := io.ReadFull(body, b); err != nil {
+		if errors.Is(err, io.EOF) {
+			// The server promised these bytes, so an empty body is not the end of the file.
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+
+	// One more byte shows whether the body ends with the range. A declared
+	// Content-Length does not make this redundant: the transport reports a
+	// short body, or HTTP/2 data past it, only on a later read. A range longer
+	// than b is not read to its end, so only its first extra byte is checked.
+	var next [1]byte
+	_, err := io.ReadFull(body, next[:])
+	switch {
+	case err == nil && served == int64(len(b)):
+		return fmt.Errorf("body is longer than the %d bytes in %s", served, contentRangeHeader)
+	case errors.Is(err, io.EOF) && served > int64(len(b)):
+		return io.ErrUnexpectedEOF
+	case errors.Is(err, io.EOF):
+		return nil
+	}
+	return err
+}
+
+// checkRangeResponse returns the last byte offset of a 206 response that starts at r.offset.
+func (r *httpReader) checkRangeResponse(resp *http.Response) (int64, error) {
+	// An error page, or the whole object from a server that ignored Range, is not file data.
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, fmt.Errorf("range read at offset %d: unexpected HTTP status %d", r.offset, resp.StatusCode)
+	}
+	value, err := contentRangeValue(resp)
+	if err != nil {
+		return 0, fmt.Errorf("range read at offset %d: %w", r.offset, err)
+	}
+	first, last, size, err := parseContentRange(value)
+	if err != nil {
+		return 0, fmt.Errorf("range read at offset %d: %w", r.offset, err)
+	}
+	if first != r.offset {
+		return 0, fmt.Errorf("range read at offset %d: %s %q starts at %d", r.offset, contentRangeHeader, value, first)
+	}
+	// A different size means the object changed since the probe, so its bytes cannot be mixed with earlier reads.
+	if size != unknownSize && size != r.size {
+		return 0, fmt.Errorf("range read at offset %d: %s %q reports size %d, want %d", r.offset, contentRangeHeader, value, size, r.size)
+	}
+	// With a "*" length, a last byte past the probed size is the only sign the object grew.
+	if last >= r.size {
+		return 0, fmt.Errorf("range read at offset %d: %s %q ends past size %d", r.offset, contentRangeHeader, value, r.size)
+	}
+	if err := checkContentLength(resp, first, last); err != nil {
+		return 0, fmt.Errorf("range read at offset %d: %w", r.offset, err)
+	}
+	return last, nil
 }
 
 func (r *httpReader) Close() error {

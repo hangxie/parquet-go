@@ -41,6 +41,16 @@ The `projectID` argument is only recorded on the source; object access is author
 
 A written object appears only when the writer's `Close` commits the upload, so upload errors such as a missing bucket surface at `Close`, and canceling the writer's context before `Close` leaves no object behind. See [example/gcs](../example/gcs) for a round trip.
 
+## HTTP
+
+The HTTP reader learns the object size from a `Range: bytes=0-0` request when it is created. That response must be a `206` whose single `Content-Range` starts at byte 0 and gives a numeric size, and whose `Content-Length`, if present, matches that range. An empty object, which cannot be a Parquet file, therefore fails to open. Each read then sends its own range request:
+
+- The response must be `206 Partial Content` with a single `Content-Range` that starts at the requested offset. Its complete length must be `*` or the size the reader saw when it was created, and its last byte must fall inside that size. The read fails if the response reports a different size or a byte range beyond the probed size. Other changes, such as a replacement of the same size, are not detected, so reads can still mix versions.
+- The body must be as long as the `Content-Range` says. A `Content-Length` that disagrees fails the read before any bytes are copied. The reader then reads one byte past what it needs: a body that ends early fails, and so does one that runs past the end of a range the read uses in full. If the range is longer than the read, the reader does not download the rest, so a body cut short after that extra byte is not detected.
+- A response that breaks these rules fails the read, returns no bytes, and leaves the position unchanged, for example a `403` after a presigned URL expires or a `200` from a server that ignores `Range`. Up to v3.13.2 these bodies were returned as file data with a nil error.
+- A read at the end of the object returns `io.EOF` without sending a request. A read that crosses the end asks only for the bytes that remain.
+- `Seek` rejects a position before the start or past the end of the object. Up to v3.13.2 it clamped the position instead.
+
 ## Swift
 
 Swift readers created by `NewSwiftFileReader` share a pool capped at 256 open object streams across their clones and readers returned by `Open`. Each active stream has its own position, so reads on different cursors can run concurrently without seeking a shared HTTP body. `NewSwiftFileReaderWithStreamLimit(container, path, conn, limit)` accepts any positive limit for workloads needing a different connection budget. Separate calls to either constructor create independent pools.
