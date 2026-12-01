@@ -211,7 +211,10 @@ Encryption-related options are covered in [Encryption](#encryption).
 
 A reader schema may select a subset of columns. Each selected column must exist in the file, including when the file has no rows. Its physical type, fixed byte-array length (for `FIXED_LEN_BYTE_ARRAY`), and repetition type (`REQUIRED`, `OPTIONAL`, or `REPEATED`) at each level of its path must match. Reader initialization names the column when any of these checks fails. The standalone `reader.NewColumnBuffer` compares the selected leaf with the file schema only when the footer contains row groups.
 
-Reader footers expose schema and column paths as stored in the Parquet file. Use `ParquetReader.InternalFooter()` when a tool needs a converted footer with internal Go schema names.
+Reader footers expose schema and column paths as stored in the Parquet file. Use `ParquetReader.InternalFooter()` when a tool needs a copy with internal Go schema names:
+
+- Columns outside a projected reader schema keep their file names.
+- It returns an error when the converted names would be ambiguous, such as two siblings sharing a name.
 
 Use `writer.WithSortingColumns` to declare that the caller supplies rows in a known order. Each `parquet.SortingColumn.ColumnIdx` is a zero-based leaf-column ordinal; the option applies the same declaration to every row group, and the writer records but does not enforce or produce that ordering. A writer using this option must be constructed with a schema so the column ordinals can be validated.
 
