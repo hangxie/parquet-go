@@ -270,6 +270,8 @@ jsonSchema := `{
 }`
 ```
 
+Installing a schema with `pr.SetSchemaHandlerFromJSON` clears `pr.ObjType`. By default, the next `ReadByNumber` returns rows of an anonymous struct type, even when the new schema matches every field of the original named struct. To keep receiving rows of a compatible named type, set `pr.ObjType = reflect.TypeOf(MyStruct{})` after each replacement and before reading.
+
 ### CSV Metadata
 
 ```go

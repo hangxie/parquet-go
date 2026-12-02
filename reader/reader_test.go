@@ -1381,7 +1381,7 @@ func TestSetSchemaHandlerFromJSONReplacesBuffers(t *testing.T) {
 	require.NoError(t, w.WriteWithContext(ctx, stored{1, 2}))
 	require.NoError(t, w.WriteStopWithContext(ctx))
 	f := newMockColumnBufferFileReader(data.Bytes())
-	pr, err := NewParquetReaderWithContext(ctx, f, `{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT64"},{"Tag":"name=b, type=INT64"}]}`)
+	pr, err := NewParquetReaderWithContext(ctx, f, new(stored))
 	require.NoError(t, err)
 	original, opened := pr.SchemaHandler, len(f.clones)
 
@@ -1397,9 +1397,9 @@ func TestSetSchemaHandlerFromJSONReplacesBuffers(t *testing.T) {
 	for i, clone := range f.clones {
 		require.Equal(t, i >= opened, clone.closed, "clone %d", i)
 	}
-	rows := make([]stored, 1)
-	require.NoError(t, pr.ReadWithContext(ctx, &rows))
-	require.Equal(t, []stored{{1, 2}}, rows)
+	rows, err := pr.ReadByNumberWithContext(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, []any{stored{1, 2}}, rows)
 
 	// An accepted schema closes the buffers it replaces.
 	require.NoError(t, pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=b, type=INT64"}]}`))
@@ -1407,6 +1407,12 @@ func TestSetSchemaHandlerFromJSONReplacesBuffers(t *testing.T) {
 	for _, clone := range f.clones[:opened] {
 		require.True(t, clone.closed)
 	}
+	projected := struct {
+		B int64 `json:"b"`
+	}{2}
+	rows, err = pr.ReadByNumberWithContext(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, []any{projected}, rows)
 	require.NoError(t, pr.ReadStopWithContext(ctx))
 
 	// Close failures on replaced buffers are reported after the new schema is installed.
@@ -1417,4 +1423,40 @@ func TestSetSchemaHandlerFromJSONReplacesBuffers(t *testing.T) {
 	require.ErrorContains(t, err, "mock close error")
 	require.Len(t, pr.SchemaHandler.ValueColumns, 1)
 	require.Len(t, pr.ColumnBuffers, 1)
+	rows, err = pr.ReadByNumberWithContext(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, []any{projected}, rows)
+}
+
+func TestSetSchemaHandlerFromJSONReplacesCachedRowType(t *testing.T) {
+	pr := openPartialTypeFile(t, writePartialTypeFile(t))
+	require.Nil(t, pr.ObjType)
+	rows, err := pr.ReadByNumberWithContext(t.Context(), 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	cached := reflect.TypeOf(rows[0])
+	require.Equal(t, cached, pr.ObjType)
+
+	err = pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=big, type=INT32"}]}`)
+	require.ErrorContains(t, err, "physical type")
+	require.Equal(t, cached, pr.ObjType)
+
+	for _, projection := range []struct {
+		schema string
+		want   any
+	}{
+		{`{"Tag":"name=root","Fields":[{"Tag":"name=big, type=INT64"}]}`, struct {
+			Big int64 `json:"big"`
+		}{5000000000}},
+		{`{"Tag":"name=root","Fields":[{"Tag":"name=small, type=INT32"}]}`, struct {
+			Small int32 `json:"small"`
+		}{1}},
+	} {
+		require.NoError(t, pr.SetSchemaHandlerFromJSON(projection.schema))
+		require.Nil(t, pr.ObjType)
+		rows, err := pr.ReadByNumberWithContext(t.Context(), 1)
+		require.NoError(t, err)
+		require.Equal(t, []any{projection.want}, rows)
+		require.Equal(t, reflect.TypeOf(projection.want), pr.ObjType)
+	}
 }
