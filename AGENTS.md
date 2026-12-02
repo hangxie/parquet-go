@@ -63,6 +63,7 @@ This document defines expectations for contributors to the parquet-go library pr
 - Avoid breaking backward compatibility without clear migration notes.
 - Make small, reviewable commits after completing each logical phase; keep tests and documentation in the same commit as the change they cover.
 - Keep the number of commits to a minimum; fold corrective fixups into the logical commit they belong to instead of accumulating incremental commits.
+- In every PR description, briefly explain how the change affects performance and resource use. Include relevant measurements when available, and say why if you expect no impact.
 - Push and file PRs against `origin` unless told otherwise.
 
 ---
