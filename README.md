@@ -35,6 +35,7 @@ parquet-go is a pure-Go library for reading and writing Apache Parquet files.
 - [Encoding Support](#encoding-support)
 - [Compression Support](#compression-support)
 - [Readers and Writers](#readers-and-writers)
+  - [Partial Reads](#partial-reads)
 - [File Sources](#file-sources)
   - [Swift Stream Limits](#swift-stream-limits)
 - [Advanced Features](#advanced-features)
@@ -73,6 +74,12 @@ if err := pr.ReadPartialWithContext(ctx, &ids, prefix); err != nil {
 ```
 
 The read shortens `ids` to the rows it returned.
+
+The following changes apply when the selected field has no repeated ancestors.
+
+- A repeated field or LIST now returns one entry per file row, even when the row contains multiple values. Code that counted output entries may now see fewer entries.
+- An absent optional scalar, group, MAP, or LIST can now yield a nil pointer. Check for nil before dereferencing a result.
+- When reading a required scalar beneath an optional group into a slice of pointers, an absent group now leaves the pointer nil. See [Partial Reads](#partial-reads).
 
 ## Quick Start
 
@@ -728,6 +735,28 @@ Writers buffer rows until a page's worth is collected, so `Write` copies every p
 
 A file whose schema has no columns, such as one PyArrow writes for `pa.table({})`, keeps its rows only in the footer's `num_rows`. `ParquetReader` reads and skips that many empty rows, as Arrow does; up to v3.9.1 such a file failed to open. The writers produce the same shape from a struct with no fields, a JSON schema with no `Fields`, or an Arrow record batch with no columns: each row written counts toward `num_rows` and its row group; up to v3.9.1 those writes failed. Such rows take no bytes in the file, so `WithRowGroupSize` splits them by their estimated in-memory size instead.
 
+### Partial Reads
+
+When the selected field has no repeated ancestors, a partial read returns one entry per file row and represents an absent optional field as nil when the destination type permits it.
+
+`ReadPartialByNumber` infers the result type from the selected field. When reading a required INT32 inside an optional group, both an absent group and a present zero yield `int32(0)`. To distinguish them, pass a sized `[]*int32` to `ReadPartialWithContext`. The corresponding entries will be nil and a pointer to zero.
+
+Known limitations include the following cases.
+
+- Selecting a descendant of a repeated field can silently drop values. Read the enclosing collection to preserve its entries (see [#667](https://github.com/hangxie/parquet-go/issues/667)).
+- An absent optional group containing a VARIANT can decode as a non-nil pointer in both full and partial reads (see [#666](https://github.com/hangxie/parquet-go/issues/666)).
+
+### Converting Partial Reads to JSON
+
+A partial read needs to say where its data sits. `ReadPartial` and `ReadPartialByNumber` return objects rooted at the prefix they were given, while the reader's schema handler still describes the whole file, so every field resolves under the file root, where none of them exist. A path that resolves to nothing means "leave the value alone", which other callers rely on, so nothing is reported and no logical type is applied: a `DATE` comes back as its day count, and a `NaN` as the bare float that `json.Marshal` then refuses. From v3.9.0 pass the same prefix to the conversion:
+
+```go
+rows, err := pr.ReadPartialByNumber(1, prefixPath)
+friendly, err := marshal.ConvertToJSONFriendly(rows, pr.SchemaHandler, marshal.WithPrefixPath(prefixPath))
+```
+
+`WithPrefixPath` takes the path in either spelling `ReadPartial` accepts, internal or external names, and a prefix naming nothing in the schema is reported rather than silently converting nothing. It works wherever a partial read can be rooted: a group, a single column, or a `LIST` or `MAP` whose values carry a logical type. The data may be the rows a read returned or a single one of them, which only a `LIST` root leaves ambiguous, since both readings are slices: entries that are themselves slices are rows, and anything else is that list's own values. A full read needs no option.
+
 ## File Sources
 
 File sources implement separate reader and writer interfaces.
@@ -1010,15 +1039,6 @@ The infinity spelling is `"Infinity"` rather than Go's native `"+Inf"` because t
 For a MAP with a struct key, `marshal.ConvertToJSONFriendly` uses the compact JSON object as the property name. A point with fields `x=1` and `y=2` has the key string `{"x":1,"y":2}`. Up to v3.13.1 the same key rendered as `map[x:1 y:2]`. `parquet-tools cat` uses `marshal.FormatJSONMapKey` to produce the same property names in raw mode. `JSONWriter` decodes that property name using the MAP key schema and preserves literal property names for string keys. It rejects a MAP whose property names write the same key, such as `{"x":1,"y":2}` and `{"y":2,"x":1}`, because a reader would keep only one of the entries. Keys are compared by the Parquet values they write, so `1` and `1.0` match for a DOUBLE key or field, and positive and negative floating-point zero count as the same value anywhere in a key, as do any two NaN values. A MAP inside a key writes its entries in a fixed order, so two such MAPs match however their entries are listed. Numeric MAP keys use JSON number syntax, with `NaN`, `Infinity`, and `-Infinity` also accepted for FLOAT and DOUBLE.
 
 Logical type conversion in `marshal.ConvertToJSONFriendly` follows the column's own schema path, so it covers legacy `REPEATED` columns, which repeat a value in place rather than wrapping it in a three-level `LIST` group. Those columns get the same treatment as `LIST` elements: `DATE`, `TIMESTAMP`, `DECIMAL`, and non-finite floats all render in their JSON form.
-
-A partial read needs to say where its data sits. `ReadPartial` and `ReadPartialByNumber` return objects rooted at the prefix they were given, while the reader's schema handler still describes the whole file, so every field resolves under the file root, where none of them exist. A path that resolves to nothing means "leave the value alone", which other callers rely on, so nothing is reported and no logical type is applied: a `DATE` comes back as its day count, and a `NaN` as the bare float that `json.Marshal` then refuses. From v3.9.0 pass the same prefix to the conversion:
-
-```go
-rows, err := pr.ReadPartialByNumber(1, prefixPath)
-friendly, err := marshal.ConvertToJSONFriendly(rows, pr.SchemaHandler, marshal.WithPrefixPath(prefixPath))
-```
-
-`WithPrefixPath` takes the path in either spelling `ReadPartial` accepts, internal or external names, and a prefix naming nothing in the schema is reported rather than silently converting nothing. It works wherever a partial read can be rooted: a group, a single column, or a `LIST` or `MAP` whose values carry a logical type. The data may be the rows a read returned or a single one of them, which only a `LIST` root leaves ambiguous, since both readings are slices: entries that are themselves slices are rows, and anything else is that list's own values. A full read needs no option.
 
 ### Non-finite Floating Point Statistics
 

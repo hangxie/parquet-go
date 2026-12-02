@@ -148,8 +148,27 @@ func (s *unmarshalState) processTable(root reflect.Value, prefixIndex int, table
 	s.prevSlicePo = nil
 	s.prevSliceRecord = nil
 
+	// The outer slice groups partial results by file row when the prefix has no repeated ancestors.
+	var rows *SliceRecord
+	if prefixIndex > 0 && prefixIndex < len(tc.path) && tc.repetitionLevels[prefixIndex-1] == 0 && root.Kind() == reflect.Slice {
+		rows = s.getSliceRecord(root)
+	}
 	for i := bgn; i < end; i++ {
-		if err := s.processValue(root, prefixIndex, &tc, table.RepetitionLevels[i], table.DefinitionLevels[i], table.Values[i]); err != nil {
+		rl, dl := table.RepetitionLevels[i], table.DefinitionLevels[i]
+		dst := root
+		if rows != nil {
+			if rl == 0 {
+				rows.Index++
+				if rows.Index == len(rows.Values) {
+					rows.Values = append(rows.Values, reflect.New(root.Type().Elem()).Elem())
+				}
+			}
+			if dl < tc.definitionLevels[prefixIndex] {
+				continue
+			}
+			dst = rows.Values[rows.Index]
+		}
+		if err := s.processValue(dst, prefixIndex, &tc, rl, dl, table.Values[i]); err != nil {
 			return fmt.Errorf("process row %d of %v: %w", i, table.Path, err)
 		}
 	}

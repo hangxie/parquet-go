@@ -675,3 +675,23 @@ func TestUnmarshal_LogicalTypeOnlyList(t *testing.T) {
 	require.NoError(t, Unmarshal(tmap, 0, len(src), &dst, sh, ""))
 	require.Equal(t, []row{src[0].(row), src[1].(row)}, dst)
 }
+
+func TestUnmarshalPartialOptionalGroup(t *testing.T) {
+	type group struct {
+		A int32 `parquet:"name=a, type=INT32"`
+		B int32 `parquet:"name=b, type=INT32"`
+	}
+	type row struct {
+		G *group `parquet:"name=g"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	values := []any{row{G: &group{A: 1}}, row{}, row{G: &group{A: 2, B: 3}}}
+	tables, err := Marshal(values, sh)
+	require.NoError(t, err)
+
+	var dst []*group
+	path := common.PathToStr([]string{sh.GetRootInName(), "G"})
+	require.NoError(t, Unmarshal(tables, 1, 3, &dst, sh, path))
+	require.Equal(t, []*group{nil, {A: 2, B: 3}}, dst)
+}
