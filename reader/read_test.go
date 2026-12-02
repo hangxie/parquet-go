@@ -1295,3 +1295,81 @@ func TestReadMapAnnotatedByLogicalTypeOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `[{"m":{"a":1}}]`, string(jsonBytes))
 }
+
+func TestPartialReadRowGrouping(t *testing.T) {
+	type group struct {
+		Value int32 `parquet:"name=value, type=INT32"`
+	}
+	type row struct {
+		G            *group             `parquet:"name=g"`
+		OptionalMap  *map[string]*int32 `parquet:"name=optional_map, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=INT32"`
+		OptionalList *[]*int32          `parquet:"name=optional_list, type=LIST, valuetype=INT32"`
+		Optional     *int32             `parquet:"name=optional, type=INT32"`
+		Repeated     []int32            `parquet:"name=repeated, type=INT32, repetitiontype=REPEATED"`
+		List         []int32            `parquet:"name=list, type=LIST, valuetype=INT32"`
+	}
+	rows := []row{
+		{List: []int32{}},
+		{
+			G: &group{}, Optional: common.ToPtr(int32(0)),
+			Repeated: []int32{1, 2}, List: []int32{3, 4},
+			OptionalMap:  common.ToPtr(map[string]*int32{}),
+			OptionalList: common.ToPtr([]*int32{}),
+		},
+		{
+			G: &group{Value: 42}, Optional: common.ToPtr(int32(5)),
+			Repeated: []int32{6}, List: []int32{7},
+			OptionalMap:  common.ToPtr(map[string]*int32{"a": nil, "b": common.ToPtr(int32(3))}),
+			OptionalList: common.ToPtr([]*int32{nil, common.ToPtr(int32(4))}),
+		},
+	}
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), writerfile.NewWriterFile(&buf), new(row))
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NoError(t, pw.WriteWithContext(t.Context(), r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	for _, tc := range []struct {
+		name string
+		want any
+	}{
+		{"optional_map", []*map[string]*int32{nil, rows[1].OptionalMap, rows[2].OptionalMap}},
+		{"optional_list", []*[]*int32{nil, rows[1].OptionalList, rows[2].OptionalList}},
+		{"optional", []*int32{nil, rows[1].Optional, rows[2].Optional}},
+		{"repeated", [][]int32{nil, rows[1].Repeated, rows[2].Repeated}},
+		{"list", [][]int32{rows[0].List, rows[1].List, rows[2].List}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := partialTypePath(tc.name)
+			want := reflect.ValueOf(tc.want)
+			pr := openPartialTypeFile(t, buf.Bytes())
+			dst := reflect.New(want.Type())
+			dst.Elem().Set(reflect.MakeSlice(want.Type(), 4, 4))
+			require.NoError(t, pr.ReadPartialWithContext(t.Context(), dst.Interface(), path))
+			require.Equal(t, tc.want, dst.Elem().Interface())
+
+			pr = openPartialTypeFile(t, buf.Bytes())
+			got, err := pr.ReadPartialByNumberWithContext(t.Context(), 3, path)
+			require.NoError(t, err)
+			require.Len(t, got, want.Len())
+			for i := range got {
+				require.Equal(t, want.Index(i).Interface(), got[i])
+			}
+		})
+	}
+
+	t.Run("required leaf under optional group", func(t *testing.T) {
+		path := common.PathToStr([]string{common.ParGoRootExName, "g", "value"})
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got, err := pr.ReadPartialByNumberWithContext(t.Context(), 3, path)
+		require.NoError(t, err)
+		require.Equal(t, []any{int32(0), int32(0), int32(42)}, got)
+
+		pr = openPartialTypeFile(t, buf.Bytes())
+		dst := make([]*int32, 3)
+		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &dst, path))
+		require.Equal(t, []*int32{nil, common.ToPtr(int32(0)), common.ToPtr(int32(42))}, dst)
+	})
+}
