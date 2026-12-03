@@ -2,6 +2,8 @@ package writer
 
 import (
 	"bytes"
+	"context"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -170,4 +172,51 @@ func TestNewParquetWriterMalformedSchemaHandler(t *testing.T) {
 			require.Nil(t, pw)
 		})
 	}
+}
+
+type compressionTestWriter interface {
+	WriteWithContext(context.Context, any) error
+	WriteStopWithContext(context.Context) error
+}
+
+func testColumnCompressionLevels(t *testing.T, open func(*bytes.Buffer, []string, ...WriterOption) (compressionTestWriter, error), row any, value string) {
+	t.Helper()
+	type record struct {
+		Stored     string `parquet:"name=stored, type=BYTE_ARRAY, convertedtype=UTF8"`
+		Compressed string `parquet:"name=compressed, type=BYTE_ARRAY, convertedtype=UTF8"`
+		Inherited  string `parquet:"name=inherited, type=BYTE_ARRAY, convertedtype=UTF8"`
+	}
+	const tag = ", type=BYTE_ARRAY, convertedtype=UTF8, encoding=PLAIN, compression=GZIP"
+	tags := []string{"name=stored" + tag + ":0", "name=compressed" + tag + ":9", "name=inherited" + tag}
+	for _, level := range []int{0, 9} {
+		t.Run("codec-level-"+strconv.Itoa(level), func(t *testing.T) {
+			var buf bytes.Buffer
+			w, err := open(&buf, tags, WithCompressionLevel(parquet.CompressionCodec_GZIP, level))
+			require.NoError(t, err)
+			require.NoError(t, w.WriteWithContext(t.Context(), row))
+			require.NoError(t, w.WriteStopWithContext(t.Context()))
+
+			pr, pf, err := createTestParquetReader(buf.Bytes(), new(record))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pf.Close()) }()
+			got := make([]record, pr.GetNumRows())
+			require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+			require.Equal(t, []record{{value, value, value}}, got)
+
+			// Each chunk encodes the same value, so matching levels produce equal sizes.
+			columns := pr.Footer.RowGroups[0].Columns
+			stored := columns[0].MetaData.TotalCompressedSize
+			compressed := columns[1].MetaData.TotalCompressedSize
+			require.Less(t, compressed, stored)
+			want := stored
+			if level == 9 {
+				want = compressed
+			}
+			require.Equal(t, want, columns[2].MetaData.TotalCompressedSize)
+		})
+	}
+	var buf bytes.Buffer
+	_, err := open(&buf, []string{"name=invalid" + tag + ":99"})
+	require.ErrorContains(t, err, "GZIP level 99")
+	require.Zero(t, buf.Len())
 }

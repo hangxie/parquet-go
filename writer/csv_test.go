@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -941,4 +942,11 @@ func TestCSVWriterEnforceUTF8(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestCSVWriterColumnCompressionLevels(t *testing.T) {
+	value := strings.Repeat("parquet", 512)
+	testColumnCompressionLevels(t, func(buf *bytes.Buffer, tags []string, opts ...WriterOption) (compressionTestWriter, error) {
+		return NewCSVWriterFromWriterWithContext(t.Context(), tags, buf, opts...)
+	}, []any{value, value, value}, value)
 }

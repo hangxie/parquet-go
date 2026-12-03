@@ -41,9 +41,7 @@ func NewParquetWriterFromWriterWithContext(ctx context.Context, w io.Writer, obj
 // constructor options. It performs no IO so constructors can finish schema and
 // schema-dependent validation before writing the magic header.
 //
-// Callers must still set SchemaHandler and marshalFunc, finish constructor
-// validation and initialization, call writeMagicHeader, and set stopped to
-// false.
+// Callers set marshalFunc and any available schema before calling start.
 func (pw *ParquetWriter) initBase(ctx context.Context, pFile source.ParquetFileWriter, opts ...WriterOption) error {
 	pw.defaultCtx = ctx
 	if err := pw.setContext(ctx); err != nil {
@@ -202,60 +200,69 @@ func NewParquetWriterWithContext(ctx context.Context, pFile source.ParquetFileWr
 	}
 	res.marshalFunc = marshal.Marshal
 	res.copyBySchema = true
-	sortingColumnsValidated := false
 
-	if obj != nil {
-		if sa, ok := obj.(string); ok {
-			// SetSchemaHandlerFromJSON handles Footer.Schema internally
-			if err := res.SetSchemaHandlerFromJSON(sa); err != nil {
-				return nil, fmt.Errorf("set schema from JSON: %w", err)
+	var err error
+	switch v := obj.(type) {
+	case nil:
+		// The caller can supply the schema later with SetSchemaHandlerFromJSON.
+	case string:
+		res.SchemaHandler, err = schema.NewSchemaHandlerFromJSON(v)
+		if err != nil {
+			return nil, fmt.Errorf("set schema from JSON: %w", err)
+		}
+	case *schema.SchemaHandler:
+		res.SchemaHandler, err = schema.NewSchemaHandlerFromSchemaHandlerWithError(v)
+	case []*parquet.SchemaElement:
+		res.SchemaHandler, err = schema.NewSchemaHandlerFromSchemaListWithError(v)
+	default:
+		res.SchemaHandler, err = schema.NewSchemaHandlerFromStruct(obj)
+		if err == nil {
+			if err = validateOptionalFields(reflect.TypeOf(obj), nil); err != nil {
+				return nil, fmt.Errorf("validate schema: %w", err)
 			}
-			sortingColumnsValidated = true
-		} else {
-			var err error
-			if sa, ok := obj.(*schema.SchemaHandler); ok {
-				if res.SchemaHandler, err = schema.NewSchemaHandlerFromSchemaHandlerWithError(sa); err != nil {
-					return nil, fmt.Errorf("build schema handler: %w", err)
-				}
-			} else if sa, ok := obj.([]*parquet.SchemaElement); ok {
-				if res.SchemaHandler, err = schema.NewSchemaHandlerFromSchemaListWithError(sa); err != nil {
-					return nil, fmt.Errorf("build schema handler: %w", err)
-				}
-			} else {
-				if res.SchemaHandler, err = schema.NewSchemaHandlerFromStruct(obj); err != nil {
-					return nil, fmt.Errorf("build schema handler: %w", err)
-				}
-				if err = validateOptionalFields(reflect.TypeOf(obj), nil); err != nil {
-					return nil, fmt.Errorf("validate schema: %w", err)
-				}
-			}
-			res.Footer.Schema = append(res.Footer.Schema, res.SchemaHandler.SchemaElements...)
 		}
 	}
-
-	if err := res.validateSchemaForWrite(); err != nil {
-		return nil, fmt.Errorf("validate schema: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("build schema handler: %w", err)
 	}
-	if err := res.buildColumnCompressors(); err != nil {
-		return nil, fmt.Errorf("build column compressors: %w", err)
+	if err = res.start(); err != nil {
+		return nil, err
 	}
-	if !sortingColumnsValidated {
-		if err := res.validateSortingColumns(); err != nil {
-			return nil, fmt.Errorf("validate sorting columns: %w", err)
-		}
-	}
-	if err := res.initBloomFilters(); err != nil {
-		return nil, fmt.Errorf("init bloom filters: %w", err)
-	}
-	if err := res.validateEncryptionColumnKeys(); err != nil {
-		return nil, fmt.Errorf("validate encryption column keys: %w", err)
-	}
-	if err := res.writeMagicHeader(); err != nil {
-		return nil, fmt.Errorf("write magic header: %w", err)
-	}
-
-	// Enable writing after init completed successfully
-	res.stopped = false
-
 	return res, nil
+}
+
+// start writes the header and enables writes after schema setup succeeds.
+func (pw *ParquetWriter) start() error {
+	if err := pw.initSchema(); err != nil {
+		return err
+	}
+	if err := pw.writeMagicHeader(); err != nil {
+		return fmt.Errorf("write magic header: %w", err)
+	}
+	pw.stopped = false
+	return nil
+}
+
+// initSchema configures the footer and writer options that depend on the schema.
+func (pw *ParquetWriter) initSchema() error {
+	if pw.SchemaHandler != nil {
+		pw.Footer.Schema = append(pw.Footer.Schema[:0], pw.SchemaHandler.SchemaElements...)
+	}
+	if err := pw.validateSchemaForWrite(); err != nil {
+		return fmt.Errorf("validate schema: %w", err)
+	}
+	if err := pw.buildColumnCompressors(); err != nil {
+		return fmt.Errorf("build column compressors: %w", err)
+	}
+	if err := pw.validateSortingColumns(); err != nil {
+		return fmt.Errorf("validate sorting columns: %w", err)
+	}
+	if err := pw.initBloomFilters(); err != nil {
+		return fmt.Errorf("init bloom filters: %w", err)
+	}
+	if err := pw.validateEncryptionColumnKeys(); err != nil {
+		return fmt.Errorf("validate encryption column keys: %w", err)
+	}
+	pw.encodingsValidated = false
+	return nil
 }
