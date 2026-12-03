@@ -14,6 +14,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/reader"
+	"github.com/hangxie/parquet-go/v3/source"
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 	"github.com/hangxie/parquet-go/v3/source/writerfile"
 )
@@ -1693,4 +1694,98 @@ func TestOffsetIndex_UnencodedByteArrayDataBytes_NullPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, index.UnencodedByteArrayDataBytes, len(index.PageLocations))
 	require.Contains(t, index.UnencodedByteArrayDataBytes, int64(0), "an all-null page measures zero bytes and keeps its slot")
+}
+
+func TestSignedZeroBounds(t *testing.T) {
+	type entry struct {
+		Float      float32 `parquet:"name=f, type=FLOAT"`
+		Double     float64 `parquet:"name=d, type=DOUBLE"`
+		Half       string  `parquet:"name=h, type=FIXED_LEN_BYTE_ARRAY, logicaltype=FLOAT16"`
+		DictFloat  float32 `parquet:"name=df, type=FLOAT, encoding=RLE_DICTIONARY"`
+		DictDouble float64 `parquet:"name=dd, type=DOUBLE, encoding=RLE_DICTIONARY"`
+		DictHalf   string  `parquet:"name=dh, type=FIXED_LEN_BYTE_ARRAY, logicaltype=FLOAT16, encoding=RLE_DICTIONARY"`
+	}
+
+	negativeZero := math.Copysign(0, -1)
+	for _, tc := range []struct {
+		name               string
+		values             []float64
+		minBound, maxBound float64
+	}{
+		{"positive_zero", []float64{0}, negativeZero, 0},
+		{"negative_zero", []float64{negativeZero}, negativeZero, 0},
+		{"zero_minimum", []float64{0, 1}, negativeZero, 1},
+		{"zero_maximum", []float64{-1, negativeZero}, -1, 0},
+	} {
+		for _, version := range []int32{1, 2} {
+			t.Run(fmt.Sprintf("%s/v%d", tc.name, version), func(t *testing.T) {
+				pw, buf, err := createTestParquetWriter(new(entry), WithNP(1), WithDataPageVersion(version))
+				require.NoError(t, err)
+				for _, value := range tc.values {
+					f, half := float32(value), string(float16FromFloat32(float32(value)))
+					require.NoError(t, pw.Write(entry{f, value, half, f, value, half}))
+				}
+				require.NoError(t, pw.WriteStop())
+				pr, pf, err := createTestParquetReader(buf.Bytes(), new(entry), reader.WithNP(1))
+				require.NoError(t, err)
+				defer func() { require.NoError(t, pf.Close()) }()
+				defer func() { require.NoError(t, pr.ReadStopWithContext(context.Background())) }()
+
+				columns := pr.Footer.RowGroups[0].Columns
+				require.Len(t, columns, 6)
+				for i, chunk := range columns {
+					t.Run(chunk.MetaData.PathInSchema[0], func(t *testing.T) {
+						encoding := parquet.Encoding_PLAIN
+						if i >= 3 {
+							encoding = parquet.Encoding_RLE_DICTIONARY
+						}
+						checkSignedZeroColumn(t, buf.Bytes(), pr.PFile, chunk, version, encoding, tc.minBound, tc.maxBound)
+					})
+				}
+			})
+		}
+	}
+}
+
+func checkSignedZeroColumn(t *testing.T, data []byte, pf source.ParquetFileReader, chunk *parquet.ColumnChunk, version int32, encoding parquet.Encoding, wantMin, wantMax float64) {
+	t.Helper()
+	var minBound, maxBound []byte
+	switch chunk.MetaData.Type {
+	case parquet.Type_FLOAT:
+		minBound = binary.LittleEndian.AppendUint32(nil, math.Float32bits(float32(wantMin)))
+		maxBound = binary.LittleEndian.AppendUint32(nil, math.Float32bits(float32(wantMax)))
+	case parquet.Type_DOUBLE:
+		minBound = binary.LittleEndian.AppendUint64(nil, math.Float64bits(wantMin))
+		maxBound = binary.LittleEndian.AppendUint64(nil, math.Float64bits(wantMax))
+	case parquet.Type_FIXED_LEN_BYTE_ARRAY:
+		minBound = float16FromFloat32(float32(wantMin))
+		maxBound = float16FromFloat32(float32(wantMax))
+	default:
+		t.Fatalf("unexpected physical type %v", chunk.MetaData.Type)
+	}
+	header, _ := rawPageHeaderAt(t, data, chunk.MetaData.DataPageOffset)
+	var pageStats *parquet.Statistics
+	if version == 1 {
+		require.Equal(t, parquet.PageType_DATA_PAGE, header.Type)
+		require.Equal(t, encoding, header.DataPageHeader.Encoding)
+		pageStats = header.DataPageHeader.Statistics
+	} else {
+		require.Equal(t, parquet.PageType_DATA_PAGE_V2, header.Type)
+		require.Equal(t, encoding, header.DataPageHeaderV2.Encoding)
+		pageStats = header.DataPageHeaderV2.Statistics
+	}
+	for _, stats := range []*parquet.Statistics{pageStats, chunk.MetaData.Statistics} {
+		require.NotNil(t, stats)
+		require.Equal(t, minBound, stats.MinValue)
+		require.Equal(t, maxBound, stats.MaxValue)
+		require.Equal(t, minBound, stats.Min)
+		require.Equal(t, maxBound, stats.Max)
+		require.Equal(t, common.ToPtr(true), stats.IsMinValueExact)
+		require.Equal(t, common.ToPtr(true), stats.IsMaxValueExact)
+	}
+	require.NotNil(t, chunk.ColumnIndexOffset)
+	index, err := readColumnIndex(pf, *chunk.ColumnIndexOffset)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{minBound}, index.MinValues)
+	require.Equal(t, [][]byte{maxBound}, index.MaxValues)
 }

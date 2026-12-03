@@ -8,6 +8,35 @@ import (
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
+// signedZeroBound widens a floating-point zero to cover either sign under TYPE_ORDER.
+func signedZeroBound(bound any, logical *parquet.LogicalType, minimum bool) any {
+	zero := 0.0
+	fromHalf, toHalf := "\x00\x80", "\x00\x00"
+	if minimum {
+		zero = math.Copysign(0, -1)
+		fromHalf, toHalf = toHalf, fromHalf
+	}
+	switch v := bound.(type) {
+	case float32:
+		if v == 0 {
+			return float32(zero)
+		}
+	case float64:
+		if v == 0 {
+			return zero
+		}
+	case string:
+		if logical != nil && logical.IsSetFLOAT16() && v == fromHalf {
+			return toHalf
+		}
+	case []byte:
+		if logical != nil && logical.IsSetFLOAT16() && string(v) == fromHalf {
+			return []byte(toHalf)
+		}
+	}
+	return bound
+}
+
 func truncateBinaryBounds(minValue, maxValue []byte, length int) (min, max []byte, minExact, maxExact bool) {
 	if length <= 0 {
 		return minValue, maxValue, true, true

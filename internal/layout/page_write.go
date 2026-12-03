@@ -140,8 +140,8 @@ func setPageStats(page *Page, stats pageStats, omitStats bool, cT *parquet.Conve
 	isGeospatial := logT != nil && (logT.IsSetGEOMETRY() || logT.IsSetGEOGRAPHY())
 	isInterval := cT != nil && *cT == parquet.ConvertedType_INTERVAL
 	if !isGeospatial && !isInterval {
-		page.MaxVal = stats.maxVal
-		page.MinVal = stats.minVal
+		page.MaxVal = signedZeroBound(stats.maxVal, logT, false)
+		page.MinVal = signedZeroBound(stats.minVal, logT, true)
 	}
 	page.NullCount = &stats.nullCount
 
