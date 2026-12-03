@@ -322,6 +322,53 @@ func TestAnyToVariant_Object(t *testing.T) {
 	}
 }
 
+func TestVariantObjectFieldOrder(t *testing.T) {
+	// A holds a short string and Z holds null, at offsets 0 and 2.
+	flat := []byte{0x02, 2, 0, 1, 0, 2, 3, 0x05, 'x', 0}
+	flatReversedIDs := []byte{0x02, 2, 1, 0, 0, 2, 3, 0x05, 'x', 0}
+	reversedMetadata := EncodeVariantMetadata([]string{"Z", "A"})
+
+	for _, tc := range []struct {
+		name                  string
+		input                 any
+		want, wantReversedIDs []byte
+	}{
+		{"map", map[string]any{"Z": nil, "A": "x"}, flat, flatReversedIDs},
+		{"struct", struct {
+			Z any
+			A string
+		}{A: "x"}, flat, flatReversedIDs},
+		{
+			name: "nested",
+			input: map[string]any{
+				"Z": map[string]any{"Z": nil, "A": true},
+				"A": struct{ Z, A bool }{A: true},
+			},
+			want: []byte{
+				0x02, 2, 0, 1, 0, 9, 18, // outer map: A, Z
+				0x02, 2, 0, 1, 0, 1, 2, 0x04, 0x08, // struct: true, false
+				0x02, 2, 0, 1, 0, 1, 2, 0x04, 0x00, // nested map: true, null
+			},
+			wantReversedIDs: []byte{
+				0x02, 2, 1, 0, 0, 9, 18,
+				0x02, 2, 1, 0, 0, 1, 2, 0x04, 0x08,
+				0x02, 2, 1, 0, 0, 1, 2, 0x04, 0x00,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 100 {
+				v, err := AnyToVariant(tc.input)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, v.Value)
+			}
+			value, err := EncodeGoValueAsVariantWithMetadata(tc.input, reversedMetadata)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantReversedIDs, value)
+		})
+	}
+}
+
 func TestAnyToVariant_ArrayOfObjects(t *testing.T) {
 	input := []any{
 		map[string]any{"key": "val1"},

@@ -1,10 +1,12 @@
 package types
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 )
 
 // EncodeGoValueAsVariant encodes a Go value as variant value bytes.
@@ -98,19 +100,30 @@ func encodeStructAsVariant(val reflect.Value, metadata []byte) ([]byte, error) {
 	fieldIDs := make([]int, 0, val.NumField())
 	values := make([][]byte, 0, val.NumField())
 
+	type namedIndex struct {
+		name  string
+		index int
+	}
+	fields := make([]namedIndex, 0, val.NumField())
 	t := val.Type()
 	for i := 0; i < val.NumField(); i++ {
 		field := t.Field(i)
-		if field.PkgPath != "" { // unexported
-			continue
+		if field.IsExported() {
+			fields = append(fields, namedIndex{field.Name, i})
 		}
-		name := field.Name
+	}
+	slices.SortFunc(fields, func(a, b namedIndex) int {
+		return cmp.Compare(a.name, b.name)
+	})
+
+	for _, field := range fields {
+		name := field.name
 		id, exists := fieldNameToID[name]
 		if !exists {
 			return nil, fmt.Errorf("struct field %q not in metadata dictionary", name)
 		}
 
-		encoded, err := EncodeGoValueAsVariantWithMetadata(val.Field(i).Interface(), metadata)
+		encoded, err := EncodeGoValueAsVariantWithMetadata(val.Field(field.index).Interface(), metadata)
 		if err != nil {
 			return nil, fmt.Errorf("encode struct field %q: %w", name, err)
 		}
@@ -129,12 +142,17 @@ func encodeMapAsVariant(obj map[string]any, metadata []byte) ([]byte, error) {
 	fieldIDs := make([]int, 0, len(obj))
 	values := make([][]byte, 0, len(obj))
 
-	for name, val := range obj {
+	names := make([]string, 0, len(obj))
+	for name := range obj {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
 		id, exists := fieldNameToID[name]
 		if !exists {
 			return nil, fmt.Errorf("field %q not in metadata dictionary", name)
 		}
-		encoded, err := EncodeGoValueAsVariantWithMetadata(val, metadata)
+		encoded, err := EncodeGoValueAsVariantWithMetadata(obj[name], metadata)
 		if err != nil {
 			return nil, fmt.Errorf("encode object field %q: %w", name, err)
 		}
