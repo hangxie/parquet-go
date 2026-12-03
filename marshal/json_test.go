@@ -1246,3 +1246,33 @@ func TestMarshalJSONInvalidStructMapKey(t *testing.T) {
 	_, err = MarshalJSON([]any{`{"entries":{"[]":1}}`}, sch)
 	require.ErrorContains(t, err, "decode struct MAP key at "+common.PathToStr([]string{"Root", "Entries", "Key_value", "Key"}))
 }
+
+func TestMarshalJSONFieldCollision(t *testing.T) {
+	sch, err := schema.NewSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[
+		{"Tag":"name=p","Fields":[{"Tag":"name=aB, type=INT64"},{"Tag":"name=a-b, type=INT64"}]},
+		{"Tag":"name=entries, type=MAP","Fields":[{"Tag":"name=key","Fields":[{"Tag":"name=x, type=INT64"}]},{"Tag":"name=value, type=INT64"}]}
+	]}`)
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, row, want string }{
+		{"case", `{"p":{"aB":1,"AB":2}}`, `properties "AB" and "aB" both map to field root.p.aB`},
+		{"punctuation and null", `{"p":{"a-b":null,"a45b":1}}`, `properties "a-b" and "a45b" both map to field root.p.a-b`},
+		{"struct map key", `{"entries":{"{\"x\":1,\"X\":2}":3}}`, `properties "X" and "x"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := MarshalJSON([]any{tc.row}, sch)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+	for _, row := range []string{
+		`{"p":{"aB":1,"z":2,"Z":3}}`,
+		`{"p":{"AB":1}}`,
+		`{"p":{"aB":1,"ab":2}}`,
+	} {
+		t.Run(row, func(t *testing.T) {
+			tables, err := MarshalJSON([]any{row}, sch)
+			require.NoError(t, err)
+			path := common.PathToStr([]string{"Root", "P", "AB"})
+			require.Equal(t, []any{int64(1)}, (*tables)[path].Values)
+		})
+	}
+}

@@ -3,6 +3,7 @@ package marshal
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
@@ -97,11 +98,22 @@ func (d *jsonRowDecoder) decodeMapKey(name, keyPath string, keySchema *parquet.S
 	return reflect.ValueOf(scalar), nil
 }
 
-func marshalJSONStruct(node *Node, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node) []*Node {
+func marshalJSONStruct(node *Node, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node) ([]*Node, error) {
 	keys := node.Val.MapKeys()
 	keysMap := make(map[string]int)
-	for j := range keys {
-		keysMap[common.StringToVariableName(keys[j].String())] = j
+	for j, key := range keys {
+		name := key.String()
+		field := common.StringToVariableName(name)
+		child := node.PathMap.Children[field]
+		if child == nil {
+			continue
+		}
+		if previous, ok := keysMap[field]; ok {
+			other := keys[previous].String()
+			path := strings.ReplaceAll(schemaHandler.InPathToExPath[child.Path], common.ParGoPathDelimiter, ".")
+			return nil, fmt.Errorf("JSON properties %q and %q both map to field %s", min(name, other), max(name, other), path)
+		}
+		keysMap[field] = j
 	}
 	for key := range node.PathMap.Children {
 		ki, ok := keysMap[key]
@@ -121,7 +133,7 @@ func marshalJSONStruct(node *Node, res map[string]*layout.Table, schemaHandler *
 			appendNilToChildTables(node.PathMap.Children[key].Path, node, res)
 		}
 	}
-	return stack
+	return stack, nil
 }
 
 func marshalJSONList(node *Node, pathStr string, res map[string]*layout.Table, schemaHandler *schema.SchemaHandler, nodeBuf *NodeBufType, stack []*Node) []*Node {
@@ -236,7 +248,7 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 		case isListColumn(se):
 			return nil, fmt.Errorf("column %s is a LIST and cannot take a JSON object", pathStr)
 		case isGroup(schemaHandler, schemaIndex):
-			stack = marshalJSONStruct(node, res, schemaHandler, nodeBuf, stack)
+			return marshalJSONStruct(node, res, schemaHandler, nodeBuf, stack)
 		case se.LogicalType != nil && (se.LogicalType.IsSetGEOMETRY() || se.LogicalType.IsSetGEOGRAPHY()):
 			// The one primitive column whose value is an object: every geospatial
 			// rendering is one, so the converter takes it whole.
