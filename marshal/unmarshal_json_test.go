@@ -1650,6 +1650,47 @@ func TestConvertToJSONFriendlyNamedByteSlice(t *testing.T) {
 	}, got)
 }
 
+func TestConvertToJSONFriendlyByteBackedDecimal(t *testing.T) {
+	type namedString string
+	type namedBytes []byte
+	t.Run("string", testDecimalFields[string])
+	t.Run("bytes", testDecimalFields[[]byte])
+	t.Run("named string", testDecimalFields[namedString])
+	t.Run("named bytes", testDecimalFields[namedBytes])
+}
+
+func testDecimalFields[T ~string | ~[]byte](t *testing.T) {
+	type row struct {
+		Variable T `parquet:"name=variable, type=BYTE_ARRAY, convertedtype=DECIMAL, precision=9, scale=2"`
+		Fixed    T `parquet:"name=fixed, type=FIXED_LEN_BYTE_ARRAY, length=4, convertedtype=DECIMAL, precision=9, scale=2"`
+	}
+	for _, annotation := range []string{"logical", "converted"} {
+		t.Run(annotation, func(t *testing.T) {
+			sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+			require.NoError(t, err)
+			// Struct tags populate both annotations. Keep only the one under test.
+			for _, leaf := range sh.SchemaElements[1:] {
+				if annotation == "logical" {
+					leaf.ConvertedType = nil
+				} else {
+					leaf.LogicalType = nil
+				}
+			}
+			input := row{Variable: T("\x01\x00"), Fixed: T("\xff\xff\xff\x00")}
+			got, err := ConvertToJSONFriendly(input, sh)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"Variable": json.Number("2.56"), "Fixed": json.Number("-2.56")}, got)
+			require.Equal(t, "\xff\xff\xff\x00", string(input.Fixed))
+
+			for _, invalid := range []string{"\x01\x00", "\x00\x00\x00\x01\x00"} {
+				input.Fixed = T(invalid)
+				_, err = ConvertToJSONFriendly(input, sh)
+				require.ErrorIs(t, err, types.ErrUnrenderable)
+			}
+		})
+	}
+}
+
 func TestConvertToJSONFriendlyStructMapKeys(t *testing.T) {
 	type key struct {
 		A string `json:"a"`

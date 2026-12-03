@@ -112,7 +112,11 @@ func textValueString(val any) any {
 	}
 	// A named type defined from either one is the same text; validateTextUTF8 reads them
 	// the same way.
-	if rv := reflect.ValueOf(val); rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+	rv := reflect.ValueOf(val)
+	switch {
+	case rv.Kind() == reflect.String:
+		return rv.String()
+	case rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8:
 		return string(rv.Bytes())
 	}
 	return val
