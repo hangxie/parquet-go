@@ -2566,7 +2566,7 @@ func TestConvertValue_TextBytesRenderAsString(t *testing.T) {
 		{"logical ENUM", &parquet.SchemaElement{Type: &byteArray, LogicalType: logical(func(l *parquet.LogicalType) { l.ENUM = parquet.NewEnumType() })}},
 		{"logical JSON", &parquet.SchemaElement{Type: &byteArray, LogicalType: logical(func(l *parquet.LogicalType) { l.JSON = parquet.NewJsonType() })}},
 	}
-	// A named type defined from []byte holds the same text and renders the same way.
+	type namedString string
 	type namedBytes []byte
 	values := []struct {
 		name string
@@ -2575,6 +2575,7 @@ func TestConvertValue_TextBytesRenderAsString(t *testing.T) {
 		{"string", "hello"},
 		{"bytes", []byte("hello")},
 		{"named bytes", namedBytes("hello")},
+		{"named string", namedString("hello")},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

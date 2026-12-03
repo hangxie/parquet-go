@@ -76,10 +76,7 @@ func ConvertDecimalValue(val any, pT *parquet.Type, precision, scale int) any {
 			return json.Number(DECIMAL_INT_ToString(v, precision, scale))
 		}
 	case parquet.Type_BYTE_ARRAY, parquet.Type_FIXED_LEN_BYTE_ARRAY:
-		if v, ok := val.(string); ok {
-			return json.Number(DECIMAL_BYTE_ARRAY_ToString([]byte(v), precision, scale))
-		}
-		if v, ok := val.([]byte); ok {
+		if v, ok := valueBytes(val); ok {
 			return json.Number(DECIMAL_BYTE_ARRAY_ToString(v, precision, scale))
 		}
 	}

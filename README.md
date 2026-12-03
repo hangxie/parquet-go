@@ -374,9 +374,19 @@ The Go type above is what a byte-backed column is *represented* as: every `BYTE_
 | Schema-inferred row, column and dictionary inspection | produced | no | no |
 | Map key | yes | no, Go map keys must be comparable | a named `string` only |
 
-A `LIST` or repeated element follows its own column rather than the Go type carrying it. `marshal.ConvertToJSONFriendly` reads a `[]byte` as one value where the column is a byte-backed primitive, including each element of a legacy `repetitiontype=REPEATED` column, and as a list of elements where the column is a `LIST`; the typed writer takes a `LIST` only as a slice of its element type, so a `[]byte` cannot supply one. It renders by the column too: text-annotated columns as a string, unannotated byte-backed ones as base64, whichever of the four representations carried the value. Up to v3.8.3 a `[]byte` at a primitive column rendered as a JSON array of numbers, and whether it did depended on `WithEnforceUTF8`, which decides only whether invalid UTF-8 is reported.
+At a byte-backed primitive column, `marshal.ConvertToJSONFriendly` treats a `[]byte` as one value, including each element of a legacy `repetitiontype=REPEATED` column. At a `LIST` column it treats the bytes as list elements. The typed writer always treats `[]byte` as a primitive value and requires a slice of the declared element type for a `LIST`.
 
-Writing a named `[]byte` failed up to v3.8.3, reporting `convert T to string`, while an ordinary `[]byte`, a named `string` and reading back into any of them all worked. Nothing else distinguished them, so the four now behave alike.
+All four Go representations render according to the column annotation.
+
+| Byte-backed column | `marshal.ConvertToJSONFriendly` and interpreted `types.ConvertValue` | Raw `types.ConvertValue` |
+| --- | --- | --- |
+| Text (`UTF8`, `STRING`, `ENUM`, `JSON`) | Go `string` | Go `string` |
+| `DECIMAL` | Exact `json.Number` | Base64 string |
+| Unannotated | Base64 string | Base64 string |
+
+Up to v3.13.2, interpreted rendering returned a named `string` or `[]byte` at a byte-backed DECIMAL column unconverted. Text annotations also preserved a named string’s Go type in both modes.
+
+Up to v3.8.3, `marshal.ConvertToJSONFriendly` could render a `[]byte` at a primitive column as a JSON array of numbers depending on `WithEnforceUTF8`. That option now controls only UTF-8 validation. Writing a named `[]byte` also failed with `convert T to string` in those releases, although writing the other three representations and reading into all four worked.
 
 An `INT96` column takes the same four representations, whether required, optional, a `LIST` element or a `MAP` value. Up to v3.13.0 a `[]byte` field for one was mistaken for a `LIST`, so building the schema failed with `not a valid Type string` for both readers and writers, unless the field was a legacy `repetitiontype=REPEATED` column. In the same releases, `marshal.ConvertToJSONFriendly` rendered an `INT96` `[]byte` as a JSON array of its 12 byte values rather than a timestamp, and reported one in a `repetitiontype=REPEATED` column as unrenderable. Given a single `[]byte` with `WithPrefixPath` naming a byte-backed leaf, it took each byte for a row: an `INT96` leaf reported unrenderable, while a `BYTE_ARRAY` or `FIXED_LEN_BYTE_ARRAY` leaf rendered a numeric array rather than base64. A single `[][]byte` with the prefix naming a `LIST` of such values was taken the same way, each element as a row.
 

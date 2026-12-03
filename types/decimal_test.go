@@ -431,6 +431,8 @@ func TestDecimalConvertedTypePrecisionUnchecked(t *testing.T) {
 }
 
 func TestDecimalExactRead(t *testing.T) {
+	type namedString string
+	type namedBytes []byte
 	tests := []struct {
 		name      string
 		val       any
@@ -439,6 +441,38 @@ func TestDecimalExactRead(t *testing.T) {
 		scale     int
 		expected  any
 	}{
+		{
+			name:      "byte_array_named_string",
+			val:       namedString("\x01\x00"),
+			pT:        parquet.TypePtr(parquet.Type_BYTE_ARRAY),
+			precision: 9,
+			scale:     2,
+			expected:  json.Number("2.56"),
+		},
+		{
+			name:      "byte_array_named_bytes",
+			val:       namedBytes{0xff, 0x00},
+			pT:        parquet.TypePtr(parquet.Type_BYTE_ARRAY),
+			precision: 9,
+			scale:     2,
+			expected:  json.Number("-2.56"),
+		},
+		{
+			name:      "flba_named_string",
+			val:       namedString("\x00\x00\x01\x00"),
+			pT:        parquet.TypePtr(parquet.Type_FIXED_LEN_BYTE_ARRAY),
+			precision: 9,
+			scale:     2,
+			expected:  json.Number("2.56"),
+		},
+		{
+			name:      "flba_named_bytes",
+			val:       namedBytes{0xff, 0xff, 0xff, 0x00},
+			pT:        parquet.TypePtr(parquet.Type_FIXED_LEN_BYTE_ARRAY),
+			precision: 9,
+			scale:     2,
+			expected:  json.Number("-2.56"),
+		},
 		{
 			name:      "int32",
 			val:       int32(12345),
