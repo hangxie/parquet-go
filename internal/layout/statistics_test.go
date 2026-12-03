@@ -455,3 +455,36 @@ func TestDictionaryDistinctCount(t *testing.T) {
 		})
 	}
 }
+
+func TestSignedZeroBound(t *testing.T) {
+	negativeZero := math.Copysign(0, -1)
+	half := &parquet.LogicalType{FLOAT16: parquet.NewFloat16Type()}
+	for _, tc := range []struct {
+		name                      string
+		logical                   *parquet.LogicalType
+		value, minBound, maxBound any
+	}{
+		{"float", nil, float32(0), float32(negativeZero), float32(0)},
+		{"double", nil, negativeZero, negativeZero, 0.0},
+		{"float16 string", half, "\x00\x00", "\x00\x80", "\x00\x00"},
+		{"float16 negative zero bytes", half, []byte{0, 0x80}, []byte{0, 0x80}, []byte{0, 0}},
+		{"float16 positive zero bytes", half, []byte{0, 0}, []byte{0, 0x80}, []byte{0, 0}},
+		{"float16 subnormal", half, []byte{1, 0x80}, []byte{1, 0x80}, []byte{1, 0x80}},
+		{"raw bytes", nil, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			minBound := signedZeroBound(tc.value, tc.logical, true)
+			maxBound := signedZeroBound(tc.value, tc.logical, false)
+			require.Exactly(t, tc.minBound, minBound)
+			require.Exactly(t, tc.maxBound, maxBound)
+			switch v := minBound.(type) {
+			case float32:
+				require.True(t, math.Signbit(float64(v)))
+				require.False(t, math.Signbit(float64(maxBound.(float32))))
+			case float64:
+				require.True(t, math.Signbit(v))
+				require.False(t, math.Signbit(maxBound.(float64)))
+			}
+		})
+	}
+}
