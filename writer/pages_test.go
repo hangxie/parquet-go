@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/reader"
 	"github.com/hangxie/parquet-go/v3/source"
@@ -1788,4 +1789,19 @@ func checkSignedZeroColumn(t *testing.T, data []byte, pf source.ParquetFileReade
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{minBound}, index.MinValues)
 	require.Equal(t, [][]byte{maxBound}, index.MaxValues)
+}
+
+func TestMergePageResultsCountsOnlyEncryptedPages(t *testing.T) {
+	pw, _, err := createTestParquetWriter(new(encryptedWriterRecord),
+		WithFooterKey([]byte("0123456789abcdef")), WithColumnEncrypted("name"))
+	require.NoError(t, err)
+	plain, encrypted := pw.SchemaHandler.ValueColumns[0], pw.SchemaHandler.ValueColumns[1]
+	pw.mergePageResults([]map[string][]*layout.Page{{encrypted: {layout.NewDataPage()}}})
+	remaining := pw.remainingEncryptedDataPages()
+	require.Equal(t, maxEncryptedDataPages-1, remaining)
+
+	pw.pagesMapBuf[plain] = make([]*layout.Page, maxEncryptedDataPages)
+	pw.mergePageResults([]map[string][]*layout.Page{{plain: {layout.NewDataPage()}}})
+	require.Len(t, pw.pagesMapBuf[plain], maxEncryptedDataPages+1)
+	require.Equal(t, remaining, pw.remainingEncryptedDataPages())
 }

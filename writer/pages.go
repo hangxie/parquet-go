@@ -48,6 +48,11 @@ func (pw *ParquetWriter) mergePageResults(pagesMapList []map[string][]*layout.Pa
 			} else {
 				pw.pagesMapBuf[name] = append(pw.pagesMapBuf[name], pages...)
 			}
+			if state := pw.encryptionState; state != nil {
+				if _, encrypted := state.columnKeys[name]; encrypted {
+					pw.maxEncryptedPagesBuffered = max(pw.maxEncryptedPagesBuffered, len(pw.pagesMapBuf[name]))
+				}
+			}
 			for _, page := range pages {
 				pw.size += int64(len(page.RawData))
 				if !isDictionaryDataPage(page) {

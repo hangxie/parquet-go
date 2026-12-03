@@ -803,3 +803,13 @@ func TestColumnEncryptedInvalidPathFailsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestEncryptedWriterColumnOrdinalLimit(t *testing.T) {
+	const limit = 1 << 15
+	pw, _, err := createTestParquetWriter(new(encryptedWriterRecord), WithFooterKey([]byte("0123456789abcdef")))
+	require.NoError(t, err)
+	pw.SchemaHandler.ValueColumns = make([]string, limit+1)
+	require.ErrorContains(t, pw.validateEncryptionColumnKeys(), "column ordinal 32768")
+	pw.SchemaHandler.ValueColumns = pw.SchemaHandler.ValueColumns[:limit]
+	require.NoError(t, pw.validateEncryptionColumnKeys())
+}

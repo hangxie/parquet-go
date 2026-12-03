@@ -183,7 +183,8 @@ func (pw *ParquetWriter) bufferRow(ctx context.Context, src any, shared bool) er
 	// Without columns the threshold would be zero and every row would flush
 	criSize := pw.np * pw.pageSize * max(pw.SchemaHandler.GetColumnNum(), 1)
 
-	if pw.objsSize >= criSize {
+	// Pages split only between rows. This batch can add at most one page per row to each column.
+	if pw.objsSize >= criSize || len(pw.objs) >= pw.remainingEncryptedDataPages() {
 		err = pw.FlushWithContext(ctx, false)
 	} else {
 		dln := (criSize - pw.objsSize + pw.objSize - 1) / pw.objSize / 2
@@ -273,7 +274,20 @@ func (pw *ParquetWriter) FlushWithContext(ctx context.Context, flag bool) error 
 		pw.objsSize = 0
 	}
 	hasRows := len(pw.pagesMapBuf) > 0 || (noColumns && pw.numRows > 0)
-	if (pw.size+pw.objsSize >= pw.rowGroupSize || flag) && hasRows {
+	flushGroup := hasRows && (flag || pw.size+pw.objsSize >= pw.rowGroupSize || pw.remainingEncryptedDataPages() <= 0)
+	if len(pw.objs) > 0 {
+		// The pages now own these rows. Release them before attempting the row group write.
+		pw.Footer.NumRows += int64(len(pw.objs))
+		clear(pw.objs)
+		pw.objs = pw.objs[:0]
+		pw.objsSize = 0
+	}
+	if flushGroup {
+		if pw.encryptionState != nil {
+			if err := pw.validateEncryptionOrdinals(); err != nil {
+				return err
+			}
+		}
 		chunkMap, err := pw.buildChunkMap()
 		if err != nil {
 			return fmt.Errorf("build chunk map: %w", err)
@@ -283,6 +297,9 @@ func (pw *ParquetWriter) FlushWithContext(ctx context.Context, flag bool) error 
 		rowGroup := pw.buildRowGroup(chunkMap)
 
 		rowGroupOrdinal := int16(len(pw.Footer.RowGroups))
+		if pw.encryptionState != nil {
+			rowGroup.RowGroupHeader.Ordinal = &rowGroupOrdinal
+		}
 		for k := range len(rowGroup.Chunks) {
 			if err := pw.writeChunkPages(rowGroup.Chunks[k], rowGroupOrdinal, int16(k)); err != nil {
 				return fmt.Errorf("write chunk pages row group %d column %d: %w", rowGroupOrdinal, k, err)
@@ -295,13 +312,9 @@ func (pw *ParquetWriter) FlushWithContext(ctx context.Context, flag bool) error 
 			return fmt.Errorf("serialize bloom filters: %w", err)
 		}
 
+		pw.maxEncryptedPagesBuffered = 0
 		pw.size = 0
 		pw.pagesMapBuf = make(map[string][]*layout.Page)
 	}
-	pw.Footer.NumRows += int64(len(pw.objs))
-	// The backing array is reused, so its slots are cleared to release the rows just written.
-	clear(pw.objs)
-	pw.objs = pw.objs[:0]
-	pw.objsSize = 0
 	return nil
 }

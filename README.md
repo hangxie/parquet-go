@@ -854,6 +854,8 @@ Bloom filter state is never reported through the schema, because a filter belong
 
 The reader and writer support Apache Parquet modular encryption for encrypted footers (`PARE`) and plaintext footers signed with AES-GCM (`PAR1`). Page headers, data pages, dictionary pages, column metadata, column indexes, offset indexes, and bloom filter headers/bitsets are encrypted and decrypted when encryption metadata and the required keys are available.
 
+When encryption is enabled, this writer supports up to 32,768 leaf columns and 32,768 row groups per file. As soon as an encrypted column chunk reaches 32,768 data pages, the writer closes the row group, even if it is smaller than the configured row group size. An optional dictionary page does not count toward the limit. As the limit approaches, the writer converts fewer rows per batch so even one data page per row will fit. This can produce smaller pages in every column and fewer rows per row group. The writer returns an error if the schema or file exceeds the column or row group limit.
+
 Footer mode and column classification interact as follows:
 
 | Footer mode | Plaintext column | Footer-key column | Column-key column |

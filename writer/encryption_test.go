@@ -112,6 +112,7 @@ func TestEncryptedWriterRoundTrip(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.NoError(t, pw.Write(encryptedWriterRecord{ID: 1, Name: "alpha"}))
+			require.NoError(t, pw.FlushWithContext(t.Context(), true))
 			require.NoError(t, pw.Write(encryptedWriterRecord{ID: 2, Name: "beta"}))
 			require.NoError(t, pw.WriteStop())
 
@@ -124,6 +125,11 @@ func TestEncryptedWriterRoundTrip(t *testing.T) {
 				require.NoError(t, pr.ReadStopWithContext(context.Background()))
 			}()
 
+			require.Len(t, pr.Footer.RowGroups, 2)
+			for i, group := range pr.Footer.RowGroups {
+				require.True(t, group.IsSetOrdinal())
+				require.Equal(t, int16(i), group.GetOrdinal())
+			}
 			rows := make([]encryptedWriterRecord, 2)
 			require.NoError(t, pr.ReadWithContext(context.Background(), &rows))
 			require.Equal(t, []encryptedWriterRecord{{ID: 1, Name: "alpha"}, {ID: 2, Name: "beta"}}, rows)
@@ -785,4 +791,81 @@ func TestEncryptionHelperInvalidKeyErrors(t *testing.T) {
 		_, _, err := localPW.encryptFooter([]byte("footer"))
 		require.ErrorContains(t, err, "encrypt footer")
 	})
+}
+
+func TestEncryptedWriterRowGroupOrdinal(t *testing.T) {
+	const limit = 1 << 15
+	pw, buf, err := createTestParquetWriter(new(encryptedWriterRecord), WithFooterKey([]byte("0123456789abcdef")))
+	require.NoError(t, err)
+	pw.Footer.RowGroups = make([]*parquet.RowGroup, limit-1)
+	require.NoError(t, pw.WriteWithContext(t.Context(), encryptedWriterRecord{}))
+	require.NoError(t, pw.FlushWithContext(t.Context(), true))
+	group := pw.Footer.RowGroups[limit-1]
+	require.True(t, group.IsSetOrdinal())
+	require.Equal(t, int16(limit-1), group.GetOrdinal())
+
+	start := buf.Len()
+	require.NoError(t, pw.WriteWithContext(t.Context(), encryptedWriterRecord{}))
+	require.ErrorContains(t, pw.FlushWithContext(t.Context(), true), "row group ordinal 32768")
+	require.Equal(t, start, buf.Len())
+	require.Len(t, pw.Footer.RowGroups, limit)
+	require.ErrorContains(t, pw.FlushWithContext(t.Context(), true), "row group ordinal 32768")
+	require.EqualValues(t, 1, pw.numRows)
+}
+
+func TestEncryptedDataPageOrdinalBackstop(t *testing.T) {
+	const limit = 1 << 15
+	pw, buf, err := createTestParquetWriter(new(encryptedWriterRecord),
+		WithFooterKey([]byte("0123456789abcdef")), WithColumnEncrypted("name"))
+	require.NoError(t, err)
+	id, name := pw.SchemaHandler.ValueColumns[0], pw.SchemaHandler.ValueColumns[1]
+	pages := make([]*layout.Page, limit+1)
+	pw.pagesMapBuf[id] = pages // Plaintext column in a mixed file.
+	pw.pagesMapBuf[name] = pages[:limit]
+	require.NoError(t, pw.validateEncryptionOrdinals())
+	pw.pagesMapBuf[name] = pages
+	start := buf.Len()
+	require.ErrorContains(t, pw.FlushWithContext(t.Context(), true), "data page ordinal 32768")
+	require.Equal(t, start, buf.Len())
+	require.Empty(t, pw.Footer.RowGroups)
+}
+
+func TestEncryptedDictionaryPageOrdinalBoundary(t *testing.T) {
+	const pages = 1 << 15
+	type record struct {
+		ID int32 `parquet:"name=id, type=INT32, encoding=RLE_DICTIONARY"`
+	}
+	ctx := t.Context()
+	key := []byte("0123456789abcdef")
+	pw, buf, err := createTestParquetWriter(new(record), WithFooterKey(key), WithColumnEncrypted("id"),
+		WithPageSize(4), WithNP(16), WithRowGroupSize(1<<30))
+	require.NoError(t, err)
+	want := make([]record, pages+2)
+	for i := range want {
+		want[i].ID = int32(i % 257)
+		require.NoError(t, pw.WriteWithContext(ctx, want[i]))
+	}
+	require.Len(t, pw.Footer.RowGroups, 1)
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+
+	pr, _, err := createTestParquetReader(buf.Bytes(), new(record), reader.WithFooterKey(key))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+	require.Len(t, pr.Footer.RowGroups, 2)
+	for group, count := range []int{pages, 2} {
+		rg := pr.Footer.RowGroups[group]
+		require.EqualValues(t, count, rg.NumRows)
+		chunk := rg.Columns[0]
+		require.NotNil(t, chunk.CryptoMetadata)
+		require.True(t, chunk.MetaData.IsSetDictionaryPageOffset())
+		index, err := pr.ReadOffsetIndexWithContext(ctx, group, 0)
+		require.NoError(t, err)
+		require.Len(t, index.PageLocations, count)
+	}
+	for start := 0; start < len(want); start += 256 {
+		end := min(start+256, len(want))
+		got := make([]record, end-start)
+		require.NoError(t, pr.ReadWithContext(ctx, &got))
+		require.Equal(t, want[start:end], got)
+	}
 }
