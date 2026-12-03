@@ -1138,3 +1138,16 @@ func BenchmarkJSONWriterMap(b *testing.B) {
 		require.NoError(b, jw.WriteStop())
 	}
 }
+
+func TestJSONWriterColumnCompressionLevels(t *testing.T) {
+	value := strings.Repeat("parquet", 512)
+	row := fmt.Sprintf(`{"stored":%[1]q,"compressed":%[1]q,"inherited":%[1]q}`, value)
+	testColumnCompressionLevels(t, func(buf *bytes.Buffer, tags []string, opts ...WriterOption) (compressionTestWriter, error) {
+		fields := make([]string, len(tags))
+		for i, tag := range tags {
+			fields[i] = fmt.Sprintf(`{"Tag":%q}`, tag)
+		}
+		jsonSchema := `{"Tag":"name=root","Fields":[` + strings.Join(fields, ",") + `]}`
+		return NewJSONWriterFromWriterWithContext(t.Context(), jsonSchema, buf, opts...)
+	}, row, value)
+}

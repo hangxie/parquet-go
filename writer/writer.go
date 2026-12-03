@@ -114,25 +114,7 @@ func (pw *ParquetWriter) SetSchemaHandlerFromJSON(jsonSchema string) error {
 	if pw.SchemaHandler, err = schema.NewSchemaHandlerFromJSON(jsonSchema); err != nil {
 		return fmt.Errorf("parse JSON schema: %w", err)
 	}
-	pw.Footer.Schema = pw.Footer.Schema[:0]
-	pw.Footer.Schema = append(pw.Footer.Schema, pw.SchemaHandler.SchemaElements...)
-	if err := pw.validateDictionaryEncodings(); err != nil {
-		return fmt.Errorf("validate dictionary encodings: %w", err)
-	}
-	if err := pw.buildColumnCompressors(); err != nil {
-		return fmt.Errorf("build column compressors: %w", err)
-	}
-	if err := pw.validateSortingColumns(); err != nil {
-		return fmt.Errorf("validate sorting columns: %w", err)
-	}
-	if err := pw.initBloomFilters(); err != nil {
-		return fmt.Errorf("init bloom filters: %w", err)
-	}
-	if err := pw.validateEncryptionColumnKeys(); err != nil {
-		return fmt.Errorf("validate encryption column keys: %w", err)
-	}
-	pw.encodingsValidated = false
-	return nil
+	return pw.initSchema()
 }
 
 // Rename schema name to exname in tags

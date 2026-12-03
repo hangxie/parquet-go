@@ -53,26 +53,11 @@ func NewJSONWriterWithContext(ctx context.Context, jsonSchema string, pfile sour
 	if err != nil {
 		return nil, fmt.Errorf("create schema from JSON: %w", err)
 	}
-	res.Footer.Schema = append(res.Footer.Schema, res.SchemaHandler.SchemaElements...)
-	if err = res.validateDictionaryEncodings(); err != nil {
-		return nil, fmt.Errorf("validate dictionary encodings: %w", err)
-	}
 	res.marshalFunc = func(src []any, sh *schema.SchemaHandler) (*map[string]*layout.Table, error) {
 		return marshal.MarshalJSON(src, sh, res.valueOptions...)
 	}
-	if err = res.validateSortingColumns(); err != nil {
-		return nil, fmt.Errorf("validate sorting columns: %w", err)
+	if err = res.start(); err != nil {
+		return nil, err
 	}
-	if err = res.initBloomFilters(); err != nil {
-		return nil, fmt.Errorf("init bloom filters: %w", err)
-	}
-	if err = res.validateEncryptionColumnKeys(); err != nil {
-		return nil, fmt.Errorf("validate encryption column keys: %w", err)
-	}
-	if err = res.writeMagicHeader(); err != nil {
-		return nil, fmt.Errorf("write magic header: %w", err)
-	}
-
-	res.stopped = false
 	return res, nil
 }

@@ -36,10 +36,6 @@ func (pw *ParquetWriter) validateFooterSchema() error {
 
 // validateSchemaForWrite rejects columns no value can be written into.
 func (pw *ParquetWriter) validateSchemaForWrite() error {
-	// This covers the schema inputs that reach a writer without passing through tag
-	// validation: a raw []*parquet.SchemaElement or a *schema.SchemaHandler. Schemas
-	// built from struct tags, CSV metadata, a JSON schema, or an arrow schema are
-	// checked as each element is built, so those writers need no call of their own.
 	if pw.SchemaHandler == nil {
 		return nil
 	}
