@@ -53,9 +53,10 @@ type ParquetWriter struct {
 	objSize           int64
 	checkSizeCritical int64
 
-	pagesMapBuf map[string][]*layout.Page
-	size        int64
-	numRows     int64
+	pagesMapBuf               map[string][]*layout.Page
+	maxEncryptedPagesBuffered int // largest data page count among encrypted columns in this row group
+	size                      int64
+	numRows                   int64
 
 	// DictRecs stores dictionary recorders per column path
 	// key: path string, value: *layout.DictRecType

@@ -2,6 +2,7 @@ package writer
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
@@ -99,13 +100,13 @@ func (pw *ParquetWriter) keyForEncryptedColumn(column *parquet.ColumnChunk) ([]b
 // the footer key would be a security-sensitive misconfiguration, so this
 // fails fast as soon as the schema becomes available.
 func (pw *ParquetWriter) validateEncryptionColumnKeys() error {
-	if pw.encryptionState == nil || len(pw.encryptionState.columnKeys) == 0 {
+	if pw.encryptionState == nil || pw.SchemaHandler == nil {
 		return nil
 	}
-	if pw.SchemaHandler == nil {
-		return nil
+	if last := pw.SchemaHandler.GetColumnNum() - 1; last > math.MaxInt16 {
+		return fmt.Errorf("column ordinal %d exceeds encryption limit %d", last, math.MaxInt16)
 	}
-	if pw.encryptionState.columnKeysFullPath {
+	if len(pw.encryptionState.columnKeys) == 0 || pw.encryptionState.columnKeysFullPath {
 		return nil
 	}
 	valid := pw.leafColumnFullInternalPaths()

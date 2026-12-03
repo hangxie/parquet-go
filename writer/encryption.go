@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/apache/thrift/lib/go/thrift"
@@ -15,6 +16,8 @@ import (
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
+
+const maxEncryptedDataPages = math.MaxInt16 + 1
 
 type encryptionState struct {
 	algorithm          EncryptionAlgorithm
@@ -288,4 +291,25 @@ func (pw *ParquetWriter) encryptFooter(footerBuf []byte) ([]byte, string, error)
 	}
 	section := append(fileCryptoBuf, encodedModule...)
 	return section, common.MagicBytesEncrypted, nil
+}
+
+func (pw *ParquetWriter) remainingEncryptedDataPages() int {
+	if pw.encryptionState == nil || len(pw.encryptionState.columnKeys) == 0 {
+		return math.MaxInt
+	}
+	return maxEncryptedDataPages - pw.maxEncryptedPagesBuffered
+}
+
+func (pw *ParquetWriter) validateEncryptionOrdinals() error {
+	if ordinal := len(pw.Footer.RowGroups); ordinal > math.MaxInt16 {
+		return fmt.Errorf("row group ordinal %d exceeds encryption limit %d", ordinal, math.MaxInt16)
+	}
+	// Buffered pages are all data pages. buildDictionaryChunk adds the dictionary page later.
+	for path := range pw.encryptionState.columnKeys {
+		if last := len(pw.pagesMapBuf[path]) - 1; last > math.MaxInt16 {
+			name := strings.ReplaceAll(pw.SchemaHandler.InPathToExPath[path], common.ParGoPathDelimiter, ".")
+			return fmt.Errorf("column %q data page ordinal %d exceeds encryption limit %d", name, last, math.MaxInt16)
+		}
+	}
+	return nil
 }
