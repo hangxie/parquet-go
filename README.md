@@ -35,6 +35,7 @@ parquet-go is a pure-Go library for reading and writing Apache Parquet files.
 - [Encoding Support](#encoding-support)
 - [Compression Support](#compression-support)
 - [Readers and Writers](#readers-and-writers)
+  - [Reading a Subset of Columns](#reading-a-subset-of-columns)
   - [Partial Reads](#partial-reads)
 - [File Sources](#file-sources)
   - [Swift Stream Limits](#swift-stream-limits)
@@ -63,20 +64,11 @@ parquet-go builds with the latest Go toolchain and is guaranteed to stay compati
 
 `common.FuncTable.MinMaxSize` now returns `(any, any, int64)` so page size estimates remain exact for individual values of 2 GiB or larger. Custom `FuncTable` implementations must change their size return type from `int32` to `int64`; callers storing the returned size must also use `int64`. For string-backed values, return `int64(len(value))` without an intermediate `int32` conversion. The encoders and page headers continue to reject values that exceed Parquet’s 32-bit limits.
 
-`ReadPartialByNumber` now builds its result type from `prefixPath` on every call, so each prefix gets its own type. Setting `ParquetReader.ObjPartialType` no longer changes the result; the field only reports the type of the latest call. To read into your own type, such as `type CustomerID int64`, size a slice and pass it to `ReadPartialWithContext`:
+Partial reads are deprecated and will be removed in v4. This covers `ReadPartial`, `ReadPartialByNumber`, their `WithContext` variants, `ParquetReader.ObjPartialType`, and `marshal.WithPrefixPath`. Open the reader with a schema that lists only the columns you need instead; see [Reading a Subset of Columns](#reading-a-subset-of-columns).
 
-```go
-ids := make([]CustomerID, 100)
-prefix := common.PathToStr([]string{"parquet_go_root", "customer_id"})
-if err := pr.ReadPartialWithContext(ctx, &ids, prefix); err != nil {
-    log.Fatal(err)
-}
-```
+Until then, partial reads changed as follows.
 
-The read shortens `ids` to the rows it returned.
-
-Partial reads changed as follows.
-
+- `ReadPartialByNumber` now builds its result type from `prefixPath` on every call, so each prefix gets its own type. Setting `ParquetReader.ObjPartialType` no longer changes the result; the field only reports the type of the latest call.
 - A field below a repeated field, such as a field of a LIST element, now returns an error instead of dropping values. Read the repeated field or one of its ancestors instead.
 - A repeated field or LIST now returns one entry per file row, even when the row contains multiple values. Code that counted output entries may now see fewer entries.
 - An absent optional scalar, group, MAP, or LIST can now yield a nil pointer. Check for nil before dereferencing a result.
@@ -229,7 +221,7 @@ Data pages are decoded incrementally in batches of at most 1,024 values. Encoded
 
 Encryption-related options are covered in [Encryption](#encryption).
 
-A reader schema may select a subset of columns. Each selected column must exist in the file, including when the file has no rows. Its physical type, fixed byte-array length (for `FIXED_LEN_BYTE_ARRAY`), and repetition type (`REQUIRED`, `OPTIONAL`, or `REPEATED`) at each level of its path must match. Reader initialization names the column when any of these checks fails. The standalone `reader.NewColumnBuffer` compares the selected leaf with the file schema only when the footer contains row groups.
+A reader schema may select a subset of columns; see [Reading a Subset of Columns](#reading-a-subset-of-columns).
 
 Reader footers expose schema and column paths as stored in the Parquet file. Use `ParquetReader.InternalFooter()` when a tool needs a copy with internal Go schema names:
 
@@ -751,7 +743,32 @@ Writers buffer rows until a page's worth is collected, so `Write` copies every p
 
 A file whose schema has no columns, such as one PyArrow writes for `pa.table({})`, keeps its rows only in the footer's `num_rows`. `ParquetReader` reads and skips that many empty rows, as Arrow does; up to v3.9.1 such a file failed to open. The writers produce the same shape from a struct with no fields, a JSON schema with no `Fields`, or an Arrow record batch with no columns: each row written counts toward `num_rows` and its row group; up to v3.9.1 those writes failed. Such rows take no bytes in the file, so `WithRowGroupSize` splits them by their estimated in-memory size instead.
 
+### Reading a Subset of Columns
+
+To read only some columns, open the reader with a struct or JSON schema that lists just those columns. The reader opens and decodes only the listed columns, and each row comes back as that type:
+
+```go
+type studentScores struct {
+    Scores map[string]int32 `parquet:"name=scores, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=INT32"`
+}
+
+pr, err := reader.NewParquetReaderWithContext(ctx, fr, new(studentScores))
+if err != nil {
+    log.Fatal(err) // names the column that does not match the file
+}
+rows := make([]studentScores, 100)
+if err := pr.ReadWithContext(ctx, &rows); err != nil {
+    log.Fatal(err)
+}
+```
+
+Each selected column must exist in the file, including when the file has no rows. Its physical type, fixed byte-array length (for `FIXED_LEN_BYTE_ARRAY`), and repetition type (`REQUIRED`, `OPTIONAL`, or `REPEATED`) at each level of its path must match. Reader initialization names the column when any of these checks fails. The standalone `reader.NewColumnBuffer` compares the selected leaf with the file schema only when the footer contains row groups.
+
+The examples [read_partial](example/read_partial) and [read_partial2](example/read_partial2) use a struct; [read_partial_without_schema_predefined](example/read_partial_without_schema_predefined) uses a JSON schema.
+
 ### Partial Reads
+
+Partial reads are deprecated and will be removed in v4; read a subset of columns as [above](#reading-a-subset-of-columns) instead. That covers several columns in one read, fields below a repeated field, and JSON conversion without `WithPrefixPath`.
 
 A partial read returns one entry per file row and represents an absent optional field as nil when the destination type permits it.
 
@@ -762,6 +779,8 @@ The selected field cannot sit below a repeated field, such as `l.list.element.x`
 Known limitation: an absent optional group containing a VARIANT can decode as a non-nil pointer in both full and partial reads (see [#666](https://github.com/hangxie/parquet-go/issues/666)).
 
 ### Converting Partial Reads to JSON
+
+`WithPrefixPath` is deprecated along with partial reads. Rows from a reader opened with a subset of columns convert without it.
 
 A partial read needs to say where its data sits. `ReadPartial` and `ReadPartialByNumber` return objects rooted at the prefix they were given, while the reader's schema handler still describes the whole file, so every field resolves under the file root, where none of them exist. A path that resolves to nothing means "leave the value alone", which other callers rely on, so nothing is reported and no logical type is applied: a `DATE` comes back as its day count, and a `NaN` as the bare float that `json.Marshal` then refuses. From v3.9.0 pass the same prefix to the conversion:
 
@@ -1218,10 +1237,10 @@ go build -tags example ./example/all_types
 | --- | --- |
 | [local_flat](example/local_flat) | Write/read flat parquet file |
 | [local_nested](example/local_nested) | Write/read nested structures |
-| [read_partial](example/read_partial) | Read partial fields |
-| [read_partial2](example/read_partial2) | Read sub-structs |
+| [read_partial](example/read_partial) | Read a subset of columns with a smaller struct |
+| [read_partial2](example/read_partial2) | Read a MAP column with a smaller struct |
 | [read_without_schema_predefined](example/read_without_schema_predefined) | Read without predefined schema |
-| [read_partial_without_schema_predefined](example/read_partial_without_schema_predefined) | Read partial without predefined schema |
+| [read_partial_without_schema_predefined](example/read_partial_without_schema_predefined) | Read a subset of columns with a JSON schema |
 | [json_schema](example/json_schema) | Define schema with JSON |
 | [json_write](example/json_write) | Convert JSON to Parquet |
 | [convert_to_json](example/convert_to_json) | Convert Parquet to JSON |

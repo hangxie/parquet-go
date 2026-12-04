@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -75,15 +76,25 @@ func main() {
 		return
 	}
 
-	pr, err := reader.NewParquetReader(fr, nil, reader.WithNP(4))
+	// a JSON schema that lists only scores stands in for a Go struct, and the reader skips the other columns
+	scoresSchema := `{
+  "Tag": "name=parquet_go_root, repetitiontype=REQUIRED",
+  "Fields": [
+    {"Tag": "name=scores, type=MAP, repetitiontype=REQUIRED",
+     "Fields": [
+       {"Tag": "name=key, type=BYTE_ARRAY, convertedtype=UTF8, repetitiontype=REQUIRED"},
+       {"Tag": "name=value, type=INT32, repetitiontype=REQUIRED"}
+     ]}
+  ]
+}`
+	pr, err := reader.NewParquetReader(fr, scoresSchema, reader.WithNP(4))
 	if err != nil {
 		log.Println("Can't create parquet reader", err)
 		return
 	}
 
 	num = int(pr.GetNumRows())
-	// only read scores
-	res, err := pr.ReadPartialByNumber(num, common.PathToStr([]string{"parquet_go_root", "scores"}))
+	res, err := pr.ReadByNumberWithContext(context.Background(), num)
 	if err != nil {
 		log.Println("Can't read", err)
 		return

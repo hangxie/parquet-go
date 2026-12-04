@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -22,6 +23,11 @@ type Student struct {
 	Day     int32            `parquet:"name=day, type=INT32, convertedtype=DATE"`
 	Scores  map[string]int32 `parquet:"name=scores, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=INT32"`
 	Ignored int32            // without parquet tag and won't write
+}
+
+// StudentScores lists only the column to read, so the reader skips the others.
+type StudentScores struct {
+	Scores map[string]int32 `parquet:"name=scores, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=INT32"`
 }
 
 func main() {
@@ -75,16 +81,18 @@ func main() {
 		return
 	}
 
-	pr, err := reader.NewParquetReader(fr, nil, reader.WithNP(4))
+	pr, err := reader.NewParquetReader(fr, new(StudentScores), reader.WithNP(4))
 	if err != nil {
 		log.Println("Can't create parquet reader", err)
 		return
 	}
 
 	num = int(pr.GetNumRows())
-	// only read scores
-	scores := make([]map[string]int32, num)
-	_ = pr.ReadPartial(&scores, common.PathToStr([]string{"parquet_go_root", "scores"}))
+	scores := make([]StudentScores, num)
+	if err = pr.ReadWithContext(context.Background(), &scores); err != nil {
+		log.Println("Read error", err)
+		return
+	}
 	log.Println(scores)
 
 	_ = pr.ReadStop()
