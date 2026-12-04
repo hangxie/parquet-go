@@ -3,6 +3,7 @@ package reader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -197,6 +198,197 @@ func TestStandaloneColumnAfterRenameProjection(t *testing.T) {
 			require.NoError(t, err)
 			_, err = NewColumnBuffer(f, pr.Footer, sh, sh.ValueColumns[0], nil)
 			require.EqualError(t, err, "column label: physical type FIXED_LEN_BYTE_ARRAY in reader schema, BYTE_ARRAY in file")
+		})
+	}
+}
+
+func TestReaderMatchesFileColumns(t *testing.T) {
+	ctx := context.Background()
+	testCases := map[string]struct {
+		file            []string
+		obj             any
+		caseInsensitive bool
+		want            string
+		errMsg          string
+	}{
+		"name-is-internal-name-of-another-field": {
+			file: []string{"B", "C"},
+			obj: new(struct {
+				A int32 `parquet:"name=B, type=INT32" json:"B"`
+				B int32 `parquet:"name=C, type=INT32" json:"C"`
+			}),
+			want: `[{"B":1,"C":2}]`,
+		},
+		"crossed-names": {
+			file: []string{"B", "C"},
+			obj: new(struct {
+				B int32 `parquet:"name=C, type=INT32" json:"C"`
+				C int32 `parquet:"name=B, type=INT32" json:"B"`
+			}),
+			want: `[{"B":1,"C":2}]`,
+		},
+		"go-field-name-without-exact-match": {
+			file: []string{"Name"},
+			obj: new(struct {
+				Name int32 `parquet:"name=name, type=INT32" json:"name"`
+			}),
+			want: `[{"name":1}]`,
+		},
+		"exact-before-case-folded": {
+			file: []string{"foo", "FOO"},
+			obj: new(struct {
+				A int32 `parquet:"name=FOO, type=INT32" json:"FOO"`
+			}),
+			caseInsensitive: true,
+			want:            `[{"FOO":2}]`,
+		},
+		"case-folded": {
+			file: []string{"FOO"},
+			obj: new(struct {
+				A int32 `parquet:"name=foo, type=INT32" json:"foo"`
+			}),
+			caseInsensitive: true,
+			want:            `[{"foo":1}]`,
+		},
+		"case-folded-onto-two-fields": {
+			file: []string{"foo", "FoO"},
+			obj: new(struct {
+				A int32 `parquet:"name=foo, type=INT32"`
+				B int32 `parquet:"name=FOO, type=INT32"`
+			}),
+			caseInsensitive: true,
+			errMsg:          "column FOO matches several file columns: foo, FoO",
+		},
+		"two-columns-case-folded-onto-one-field": {
+			file: []string{"foo", "FoO"},
+			obj: new(struct {
+				A int32 `parquet:"name=FOO, type=INT32"`
+			}),
+			caseInsensitive: true,
+			errMsg:          "column FOO matches several file columns: foo, FoO",
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			md := make([]string, len(tc.file))
+			row := make([]any, len(tc.file))
+			for i, column := range tc.file {
+				md[i] = "name=" + column + ", type=INT32"
+				row[i] = int32(i + 1)
+			}
+			var buf bytes.Buffer
+			pw, err := writer.NewCSVWriterFromWriterWithContext(ctx, md, &buf, writer.WithNP(1))
+			require.NoError(t, err)
+			require.NoError(t, pw.WriteWithContext(ctx, row))
+			require.NoError(t, pw.WriteStopWithContext(ctx))
+
+			opts := []ReaderOption{WithNP(1), WithCaseInsensitive(tc.caseInsensitive)}
+			// Map order must not decide the match.
+			for range 20 {
+				pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes()), tc.obj, opts...)
+				if tc.errMsg != "" {
+					require.EqualError(t, err, tc.errMsg)
+					continue
+				}
+				require.NoError(t, err)
+				rows, err := pr.ReadByNumberWithContext(ctx, 1)
+				require.NoError(t, err)
+				got, err := json.Marshal(rows)
+				require.NoError(t, err)
+				require.JSONEq(t, tc.want, string(got))
+				require.NoError(t, pr.ReadStopWithContext(ctx))
+			}
+		})
+	}
+}
+
+func TestReaderReportsTiedListAliases(t *testing.T) {
+	type stored struct {
+		Lower []int32 `parquet:"name=tags, type=LIST, valuetype=INT32"`
+		Upper []int32 `parquet:"name=Tags, type=LIST, valuetype=INT32"`
+	}
+	type projected struct {
+		Tags []int32 `parquet:"name=tags, type=LIST, valuetype=INT32"`
+	}
+	ctx := context.Background()
+	data := rewriteFooter(t, writeFooterTestParquet(t, new(stored), stored{Lower: []int32{1}, Upper: []int32{2}}), renameListWrappers)
+
+	pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(data), new(projected), WithNP(1))
+	require.NoError(t, err)
+	rows := make([]projected, 1)
+	require.NoError(t, pr.ReadWithContext(ctx, &rows))
+	require.Equal(t, []int32{1}, rows[0].Tags)
+	require.NoError(t, pr.ReadStopWithContext(ctx))
+
+	// Both columns reach the LIST only through other wrapper names, so no case-folded path names them.
+	_, err = NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(data), new(projected), WithNP(1), WithCaseInsensitive(true))
+	require.EqualError(t, err, "column tags.list.element matches several file columns: tags.bag.array_element, Tags.bag.array_element")
+}
+
+func TestStandaloneColumnTriesGoNamesFirst(t *testing.T) {
+	type row struct {
+		A int32 `parquet:"name=x, type=INT32" json:"x"`
+	}
+	ctx := context.Background()
+	var buf bytes.Buffer
+	pw, err := writer.NewCSVWriterFromWriterWithContext(ctx, []string{"name=A, type=INT32", "name=x, type=INT32"}, &buf, writer.WithNP(1))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(ctx, []any{int32(1), int32(2)}))
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	pf := buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes())
+
+	pr, err := NewParquetReaderWithContext(ctx, pf, new(row), WithNP(1))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+	rows := make([]row, 1)
+	require.NoError(t, pr.ReadWithContext(ctx, &rows))
+	require.Equal(t, int32(2), rows[0].A)
+
+	// A standalone buffer may get a footer that RenameSchema gave Go names, so the Go name wins there.
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	cb, err := NewColumnBuffer(pf, pr.Footer, sh, sh.ValueColumns[0], nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, cb.PFile.Close()) }()
+	table, _, err := cb.ReadRows(1)
+	require.NoError(t, err)
+	require.Equal(t, []any{int32(1)}, table.Values)
+}
+
+func TestReaderMatchesFileLeavesOnly(t *testing.T) {
+	type group struct {
+		Child int32 `parquet:"name=Child, type=INT32" json:"Child"`
+	}
+	type stored struct {
+		X int32 `parquet:"name=X, type=INT32"`
+		G group `parquet:"name=G"`
+	}
+	// File column X names a group in each reader, which must not stop the scalar from reading it.
+	testCases := map[string]struct {
+		obj             any
+		caseInsensitive bool
+	}{
+		"go-name": {obj: new(struct {
+			X int32 `parquet:"name=other, type=INT32" json:"X"`
+			G group `parquet:"name=X" json:"G"`
+		})},
+		"case-folded": {obj: new(struct {
+			A int32 `parquet:"name=x, type=INT32" json:"X"`
+			G group `parquet:"name=X" json:"G"`
+		}), caseInsensitive: true},
+	}
+	ctx := context.Background()
+	data := writeFooterTestParquet(t, new(stored), stored{X: 1, G: group{Child: 2}})
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(data), tc.obj, WithNP(1), WithCaseInsensitive(tc.caseInsensitive))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+			rows, err := pr.ReadByNumberWithContext(ctx, 1)
+			require.NoError(t, err)
+			got, err := json.Marshal(rows)
+			require.NoError(t, err)
+			require.JSONEq(t, `[{"X":1,"G":{"Child":2}}]`, string(got))
 		})
 	}
 }

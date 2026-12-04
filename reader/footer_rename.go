@@ -253,7 +253,7 @@ func fileListPath(fileSH *schema.SchemaHandler, path []string) []string {
 	exPath := fileSH.GetRootExName()
 	for k := 0; k+1 < len(path); k++ {
 		exPath += common.ParGoPathDelimiter + path[k]
-		if isFileListWrapper(fileSH, exPath, false) {
+		if isFileListWrapper(&schemaPaths{sh: fileSH}, exPath, false) {
 			exPath += common.ParGoPathDelimiter + path[k+1]
 			path[k], path[k+1] = listWrapperMarker, listElementMarker
 			k++

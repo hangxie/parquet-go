@@ -790,3 +790,27 @@ func TestBloomFilterSize(t *testing.T) {
 		require.ErrorContains(t, err, "read bloom filter")
 	})
 }
+
+func TestBloomFilterGroupPath(t *testing.T) {
+	type group struct {
+		Child int32 `parquet:"name=Child, type=INT32"`
+	}
+	type stored struct {
+		X int32 `parquet:"name=X, type=INT32, bloomfilter=true"`
+		G group `parquet:"name=G"`
+	}
+	// X names the projected group here, so it must not reach the unselected scalar X's filter.
+	type projected struct {
+		G group `parquet:"name=X"`
+	}
+	ctx := context.Background()
+	data := writeFooterTestParquet(t, new(stored), stored{X: 1, G: group{Child: 2}})
+	pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(data), new(projected), WithNP(1))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+
+	_, err = pr.BloomFilterSize(ctx, "X", 0)
+	require.EqualError(t, err, `column "X" not found in row group 0`)
+	_, err = pr.BloomFilterCheckWithContext(ctx, "X", 0, int32(1))
+	require.EqualError(t, err, `column "X" not found in row group 0`)
+}
