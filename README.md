@@ -766,6 +766,8 @@ if err := pr.ReadWithContext(ctx, &rows); err != nil {
 
 Each selected column must exist in the file, including when the file has no rows. Its physical type, fixed byte-array length (for `FIXED_LEN_BYTE_ARRAY`), and repetition type (`REQUIRED`, `OPTIONAL`, or `REPEATED`) at each level of its path must match. Reader initialization names the column when any of these checks fails. The standalone `reader.NewColumnBuffer` compares the selected leaf with the file schema only when the footer contains row groups.
 
+Each selected field reads the file column whose path matches the names in its tags, or failing that its internal Go names (struct field names). With `reader.WithCaseInsensitive(true)`, a path that differs only in case also matches, as long as the match is unique. A column that fits several fields that way is read by none of them. When several columns fit one field that way, or as LISTs whose wrappers have other names, reader initialization fails and names those columns. Up to v3.14.0 the Go names were tried first, so a field could read the column tagged for another one, and a case-insensitive tie was broken by map order. The standalone `reader.NewColumnBuffer` still tries Go names first, because a footer rewritten by the deprecated `RenameSchema` stores them.
+
 The examples [read_partial](example/read_partial) and [read_partial2](example/read_partial2) use a struct; [read_partial_without_schema_predefined](example/read_partial_without_schema_predefined) uses a JSON schema.
 
 ### Partial Reads

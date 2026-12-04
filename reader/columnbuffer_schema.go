@@ -17,7 +17,10 @@ type columnSchemaMapping struct {
 	mu         sync.Mutex // concurrent bloom filter lookups may each start the match
 	requested  *schema.SchemaHandler
 	fileLeaves map[string]int
+	tiedLeaves map[string][]int           // the file leaves that match a reader path equally closely
 	leafPaths  [][]*parquet.SchemaElement // each file leaf's elements below the root, by ordinal
+	// internalFirst serves a footer that RenameSchema may have given internal names.
+	internalFirst bool
 }
 
 func (m *columnSchemaMapping) validate(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, path string, caseInsensitive bool) error {
@@ -28,6 +31,13 @@ func (m *columnSchemaMapping) validate(requested *schema.SchemaHandler, fileSche
 	}
 	leaf := m.leafOrdinal(requested, fileSchema, path, caseInsensitive)
 	if leaf < 0 {
+		candidates := m.tiedLeaves[path]
+		if len(candidates) == 0 && caseInsensitive {
+			candidates = m.foldedLeaves(requested, path)
+		}
+		if len(candidates) > 1 {
+			return fmt.Errorf("column %s matches several file columns: %s", columnDisplayName(requested, path), m.leafNames(candidates))
+		}
 		return fmt.Errorf("column not found in file schema: %s", columnDisplayName(requested, path))
 	}
 	elements := m.leafPaths[leaf]
@@ -67,7 +77,7 @@ func (m *columnSchemaMapping) leafOrdinal(requested *schema.SchemaHandler, fileS
 	defer m.mu.Unlock()
 	if m.requested != requested {
 		m.requested = requested
-		m.fileLeaves, m.leafPaths = matchFileLeaves(requested, fileSchema, caseInsensitive)
+		m.matchFileLeaves(requested, fileSchema, caseInsensitive)
 	}
 	if leaf, ok := m.fileLeaves[path]; ok {
 		return leaf
@@ -75,21 +85,63 @@ func (m *columnSchemaMapping) leafOrdinal(requested *schema.SchemaHandler, fileS
 	return -1
 }
 
-func matchFileLeaves(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, caseInsensitive bool) (map[string]int, [][]*parquet.SchemaElement) {
+// matchFileLeaves maps reader paths to the file leaves they read: the closest match wins, and matches that tie read nothing.
+func (m *columnSchemaMapping) matchFileLeaves(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, caseInsensitive bool) {
+	type candidate struct {
+		leaf  int
+		match pathMatch
+	}
 	file := fileSchema()
-	leaves := make(map[string]int, len(file.ValueColumns))
-	paths := make([][]*parquet.SchemaElement, 0, len(file.ValueColumns))
+	resolver := newColumnResolver(requested, fileSchema, caseInsensitive, m.internalFirst)
+	best := make(map[string]candidate, len(file.ValueColumns))
+	m.tiedLeaves = make(map[string][]int)
+	m.leafPaths = make([][]*parquet.SchemaElement, 0, len(file.ValueColumns))
 	// The file's own names keep apart siblings such as foo and Foo, which share one internal path.
 	for i, elements := range schemaLeafPaths(file.SchemaElements) {
 		elements = slices.Clone(elements)
-		paths = append(paths, elements)
-		readerPath := columnPathToInPath(requested, fileSchema, elementNames(elements), caseInsensitive)
-		// Of several leaves that match one reader path, as case folding allows, the first is read.
-		if _, found := leaves[readerPath]; !found {
-			leaves[readerPath] = i
+		m.leafPaths = append(m.leafPaths, elements)
+		readerPath, match := resolver.resolve(elementNames(elements))
+		if match == matchNone {
+			continue
+		}
+		switch prev, found := best[readerPath]; {
+		case !found || match < prev.match:
+			best[readerPath] = candidate{leaf: i, match: match}
+			delete(m.tiedLeaves, readerPath)
+		case match == prev.match:
+			if len(m.tiedLeaves[readerPath]) == 0 {
+				m.tiedLeaves[readerPath] = []int{prev.leaf}
+			}
+			m.tiedLeaves[readerPath] = append(m.tiedLeaves[readerPath], i)
 		}
 	}
-	return leaves, paths
+	m.fileLeaves = make(map[string]int, len(best))
+	for readerPath, c := range best {
+		if _, tied := m.tiedLeaves[readerPath]; !tied {
+			m.fileLeaves[readerPath] = c.leaf
+		}
+	}
+}
+
+// foldedLeaves returns the file leaves whose paths equal path's external path when case is ignored.
+func (m *columnSchemaMapping) foldedLeaves(requested *schema.SchemaHandler, path string) []int {
+	want := strings.ToLower(common.PathToStr(common.StrToPath(requested.InPathToExPath[path])[1:]))
+	var leaves []int
+	for i, elements := range m.leafPaths {
+		if strings.ToLower(common.PathToStr(elementNames(elements))) == want {
+			leaves = append(leaves, i)
+		}
+	}
+	return leaves
+}
+
+// leafNames joins the dotted file paths of leaves.
+func (m *columnSchemaMapping) leafNames(leaves []int) string {
+	names := make([]string, len(leaves))
+	for i, leaf := range leaves {
+		names[i] = strings.Join(elementNames(m.leafPaths[leaf]), ".")
+	}
+	return strings.Join(names, ", ")
 }
 
 func elementNames(elements []*parquet.SchemaElement) []string {

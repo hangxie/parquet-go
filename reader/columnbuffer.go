@@ -107,7 +107,7 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 
 	standalone := mapping == nil
 	if standalone {
-		mapping = new(columnSchemaMapping)
+		mapping = &columnSchemaMapping{internalFirst: true}
 	}
 	res.leafOrdinal = mapping.leafOrdinal(schemaHandler, fileSchema, pathStr, caseInsensitive)
 	var schemaErr error
