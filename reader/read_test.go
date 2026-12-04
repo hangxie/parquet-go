@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strconv"
@@ -1371,5 +1372,90 @@ func TestPartialReadRowGrouping(t *testing.T) {
 		dst := make([]*int32, 3)
 		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &dst, path))
 		require.Equal(t, []*int32{nil, common.ToPtr(int32(0)), common.ToPtr(int32(42))}, dst)
+	})
+}
+
+func TestPartialReadBelowRepeatedAncestor(t *testing.T) {
+	type item struct {
+		X *int32 `parquet:"name=x, type=INT32"`
+	}
+	type pair struct {
+		A int32 `parquet:"name=a, type=INT32"`
+	}
+	type row struct {
+		L []item `parquet:"name=l, type=LIST"`
+		R []pair `parquet:"name=r, repetitiontype=REPEATED"`
+	}
+	rows := []row{
+		{L: []item{{X: common.ToPtr(int32(1))}, {X: common.ToPtr(int32(2))}}, R: []pair{{A: 4}, {A: 5}}},
+		{L: []item{{X: common.ToPtr(int32(3))}}, R: []pair{{A: 6}}},
+		{L: []item{{}}},
+	}
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), writerfile.NewWriterFile(&buf), new(row))
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NoError(t, pw.WriteWithContext(t.Context(), r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	for name, tc := range map[string]struct {
+		path     []string
+		repeated string
+	}{
+		"list element field":   {[]string{"l", "list", "element", "x"}, "l.list"},
+		"list element":         {[]string{"l", "list", "element"}, "l.list"},
+		"repeated group field": {[]string{"r", "a"}, "r"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := common.PathToStr(append([]string{common.ParGoRootExName}, tc.path...))
+			wantErr := strings.Join(tc.path, ".") + " is below repeated field " + tc.repeated + ":"
+
+			// rejected before allocating, or a slice this long would panic
+			pr := openPartialTypeFile(t, buf.Bytes())
+			_, err := pr.ReadPartialByNumberWithContext(t.Context(), math.MaxInt, path)
+			require.ErrorContains(t, err, wantErr)
+
+			dst := make([]*int32, 3)
+			err = pr.ReadPartialWithContext(t.Context(), &dst, path)
+			require.ErrorContains(t, err, wantErr)
+
+			// the rejected reads must leave every row for the enclosing collection
+			got, err := pr.ReadPartialByNumberWithContext(t.Context(), 3, partialTypePath(tc.path[0]))
+			require.NoError(t, err)
+			require.Len(t, got, 3)
+		})
+	}
+
+	t.Run("enclosing list", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got := make([][]item, 3)
+		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &got, partialTypePath("l")))
+		require.Equal(t, [][]item{rows[0].L, rows[1].L, rows[2].L}, got)
+	})
+
+	t.Run("inconsistent schema handler", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		sh := pr.SchemaHandler
+		sh.SchemaElements[sh.MapIndex[common.PathToStr([]string{sh.GetRootInName(), "L"})]] = nil
+		path := common.PathToStr([]string{common.ParGoRootExName, "l", "list", "element", "x"})
+		err := pr.ReadPartialWithContext(t.Context(), &[]*int32{nil}, path)
+		require.ErrorContains(t, err, "get repetition type")
+	})
+
+	t.Run("result type cannot be built", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		sh := pr.SchemaHandler
+		// UNKNOWN must annotate an OPTIONAL column, so this required leaf breaks GetType but not the prefix
+		sh.SchemaElements[sh.MapIndex[common.PathToStr([]string{sh.GetRootInName(), "R", "A"})]].LogicalType = &parquet.LogicalType{UNKNOWN: &parquet.NullType{}}
+		_, err := pr.ReadPartialByNumberWithContext(t.Context(), 3, partialTypePath("r"))
+		require.ErrorContains(t, err, "get type for prefix")
+	})
+
+	t.Run("repeated field itself", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got := make([][]pair, 3)
+		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &got, partialTypePath("r")))
+		require.Equal(t, [][]pair{rows[0].R, rows[1].R, nil}, got)
 	})
 }

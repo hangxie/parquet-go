@@ -695,3 +695,53 @@ func TestUnmarshalPartialOptionalGroup(t *testing.T) {
 	require.NoError(t, Unmarshal(tables, 1, 3, &dst, sh, path))
 	require.Equal(t, []*group{nil, {A: 2, B: 3}}, dst)
 }
+
+func TestUnmarshalPartialBelowRepeatedField(t *testing.T) {
+	type item struct {
+		X *int32 `parquet:"name=x, type=INT32"`
+	}
+	type group struct {
+		V any `parquet:"name=v, type=VARIANT"`
+	}
+	type pair struct {
+		G group `parquet:"name=g"`
+	}
+	type row struct {
+		L []item `parquet:"name=l, type=LIST"`
+		R []pair `parquet:"name=r, repetitiontype=REPEATED"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	values := []any{
+		row{L: []item{{X: common.ToPtr(int32(1))}, {X: common.ToPtr(int32(2))}}, R: []pair{{G: group{V: int32(1)}}, {G: group{V: int32(2)}}}},
+		row{L: []item{{}}},
+	}
+	tables, err := Marshal(values, sh)
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		path    []string
+		wantErr string
+	}{
+		"list element field": {[]string{"L", "List", "Element", "X"}, "prefix is below a repeated field"},
+		// variant columns skip the per-table walk, so only a prefix check up front sees this one
+		"group holding only a variant": {[]string{"R", "G"}, "prefix is below a repeated field"},
+		"unknown ancestor":             {[]string{"Missing", "X"}, "check prefix"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var dst []any
+			prefix := common.PathToStr(append([]string{sh.GetRootInName()}, tc.path...))
+			require.ErrorContains(t, Unmarshal(tables, 0, 2, &dst, sh, prefix), tc.wantErr)
+		})
+	}
+
+	t.Run("repeated field itself", func(t *testing.T) {
+		type element struct {
+			Element item
+		}
+		var dst [][]element
+		prefix := common.PathToStr([]string{sh.GetRootInName(), "L", "List"})
+		require.NoError(t, Unmarshal(tables, 0, 2, &dst, sh, prefix))
+		require.Equal(t, [][]element{{{values[0].(row).L[0]}, {values[0].(row).L[1]}}, {{}}}, dst)
+	})
+}

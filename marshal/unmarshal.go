@@ -148,9 +148,9 @@ func (s *unmarshalState) processTable(root reflect.Value, prefixIndex int, table
 	s.prevSlicePo = nil
 	s.prevSliceRecord = nil
 
-	// The outer slice groups partial results by file row when the prefix has no repeated ancestors.
+	// The outer slice groups partial results by file row; Unmarshal has rejected prefixes below a repeated field.
 	var rows *SliceRecord
-	if prefixIndex > 0 && prefixIndex < len(tc.path) && tc.repetitionLevels[prefixIndex-1] == 0 && root.Kind() == reflect.Slice {
+	if prefixIndex > 0 && prefixIndex < len(tc.path) && root.Kind() == reflect.Slice {
 		rows = s.getSliceRecord(root)
 	}
 	for i := bgn; i < end; i++ {
@@ -175,11 +175,30 @@ func (s *unmarshalState) processTable(root reflect.Value, prefixIndex int, table
 	return nil
 }
 
+// checkPrefix rejects a prefix below a repeated field, since one result per row cannot hold its values.
+func checkPrefix(sh *schema.SchemaHandler, prefixPath string) error {
+	path := common.StrToPath(prefixPath)
+	if len(path) < 3 {
+		return nil
+	}
+	rl, err := sh.MaxRepetitionLevel(path[:len(path)-1])
+	if err != nil {
+		return fmt.Errorf("check prefix: %w", err)
+	}
+	if rl > 0 {
+		return fmt.Errorf("prefix is below a repeated field: one result per row cannot hold its values")
+	}
+	return nil
+}
+
 // Convert the table map to objects slice. dstInterface is a slice of pointers of objects
 func Unmarshal(tableMap *map[string]*layout.Table, bgn, end int, dstInterface any, schemaHandler *schema.SchemaHandler, prefixPath string) error {
 	rootValue := reflect.ValueOf(dstInterface)
 	if !rootValue.IsValid() || rootValue.Kind() != reflect.Pointer || rootValue.IsNil() {
 		return fmt.Errorf("dstInterface must be a non-nil pointer")
+	}
+	if err := checkPrefix(schemaHandler, prefixPath); err != nil {
+		return err
 	}
 
 	tableNeeds, tableBgn, tableEnd, ok := computeTableBounds(tableMap, prefixPath, bgn, end)

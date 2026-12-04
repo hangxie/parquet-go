@@ -75,8 +75,9 @@ if err := pr.ReadPartialWithContext(ctx, &ids, prefix); err != nil {
 
 The read shortens `ids` to the rows it returned.
 
-The following changes apply when the selected field has no repeated ancestors.
+Partial reads changed as follows.
 
+- A field below a repeated field, such as a field of a LIST element, now returns an error instead of dropping values. Read the repeated field or one of its ancestors instead.
 - A repeated field or LIST now returns one entry per file row, even when the row contains multiple values. Code that counted output entries may now see fewer entries.
 - An absent optional scalar, group, MAP, or LIST can now yield a nil pointer. Check for nil before dereferencing a result.
 - When reading a required scalar beneath an optional group into a slice of pointers, an absent group now leaves the pointer nil. See [Partial Reads](#partial-reads).
@@ -752,14 +753,13 @@ A file whose schema has no columns, such as one PyArrow writes for `pa.table({})
 
 ### Partial Reads
 
-When the selected field has no repeated ancestors, a partial read returns one entry per file row and represents an absent optional field as nil when the destination type permits it.
+A partial read returns one entry per file row and represents an absent optional field as nil when the destination type permits it.
+
+The selected field cannot sit below a repeated field, such as `l.list.element.x` in a LIST of groups, because one entry per row cannot hold that field's values. Such a read returns an error before it allocates results or consumes any rows. Read the repeated field (`l.list`) or one of its ancestors (`l`) instead.
 
 `ReadPartialByNumber` infers the result type from the selected field. When reading a required INT32 inside an optional group, both an absent group and a present zero yield `int32(0)`. To distinguish them, pass a sized `[]*int32` to `ReadPartialWithContext`. The corresponding entries will be nil and a pointer to zero.
 
-Known limitations include the following cases.
-
-- Selecting a descendant of a repeated field can silently drop values. Read the enclosing collection to preserve its entries (see [#667](https://github.com/hangxie/parquet-go/issues/667)).
-- An absent optional group containing a VARIANT can decode as a non-nil pointer in both full and partial reads (see [#666](https://github.com/hangxie/parquet-go/issues/666)).
+Known limitation: an absent optional group containing a VARIANT can decode as a non-nil pointer in both full and partial reads (see [#666](https://github.com/hangxie/parquet-go/issues/666)).
 
 ### Converting Partial Reads to JSON
 
