@@ -35,6 +35,8 @@ type ParquetReader struct {
 	// ObjType is the row type used by ReadByNumber and is cleared when SetSchemaHandlerFromJSON installs a schema.
 	ObjType reflect.Type
 	// ObjPartialType is the type of the latest ReadPartialByNumber prefix; setting it has no effect.
+	//
+	// Deprecated: it is only set by ReadPartialByNumber, which is deprecated.
 	ObjPartialType reflect.Type
 
 	// Reader options.

@@ -32,6 +32,8 @@ func WithGeospatialConfig(cfg *types.GeospatialConfig) JSONConvertOption {
 }
 
 // WithPrefixPath names the subtree the data is rooted at, as passed to ReadPartial.
+//
+// Deprecated: partial reads are deprecated; rows from a reader opened with a smaller schema need no prefix.
 func WithPrefixPath(prefixPath string) JSONConvertOption {
 	// Without it those objects are looked up under the file root, where they do not exist,
 	// and a path resolving to nothing means "pass the value through" rather than an error.

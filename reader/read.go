@@ -70,12 +70,14 @@ func (pr *ParquetReader) ReadByNumberWithContext(ctx context.Context, maxReadNum
 // prefixPath components must be separated by common.ParGoPathDelimiter (build it
 // with common.PathToStr, e.g. common.PathToStr([]string{"parquet_go_root", "name"})).
 //
-// Deprecated: use ReadPartialWithContext.
+// Deprecated: open the reader with a schema that lists only the columns you need and use ReadWithContext.
 func (pr *ParquetReader) ReadPartial(dstInterface any, prefixPath string) error {
 	return pr.ReadPartialWithContext(pr.defaultContext(), dstInterface, prefixPath)
 }
 
 // ReadPartialWithContext reads a subtree rooted at prefixPath, which must not lie below a repeated field, using ctx.
+//
+// Deprecated: open the reader with a schema that lists only the columns you need and use ReadWithContext.
 func (pr *ParquetReader) ReadPartialWithContext(ctx context.Context, dstInterface any, prefixPath string) error {
 	if err := pr.setContext(ctx); err != nil {
 		return err
@@ -94,12 +96,14 @@ func (pr *ParquetReader) ReadPartialWithContext(ctx context.Context, dstInterfac
 // prefixPath components must be separated by common.ParGoPathDelimiter (build it
 // with common.PathToStr, e.g. common.PathToStr([]string{"parquet_go_root", "name"})).
 //
-// Deprecated: use ReadPartialByNumberWithContext.
+// Deprecated: open the reader with a schema that lists only the columns you need and use ReadByNumberWithContext.
 func (pr *ParquetReader) ReadPartialByNumber(maxReadNumber int, prefixPath string) ([]any, error) {
 	return pr.ReadPartialByNumberWithContext(pr.defaultContext(), maxReadNumber, prefixPath)
 }
 
 // ReadPartialByNumberWithContext reads up to maxReadNumber partial objects using ctx.
+//
+// Deprecated: open the reader with a schema that lists only the columns you need and use ReadByNumberWithContext.
 func (pr *ParquetReader) ReadPartialByNumberWithContext(ctx context.Context, maxReadNumber int, prefixPath string) ([]any, error) {
 	if err := pr.setContext(ctx); err != nil {
 		return nil, err
