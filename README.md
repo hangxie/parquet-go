@@ -223,6 +223,8 @@ Encryption-related options are covered in [Encryption](#encryption).
 
 A reader schema may select a subset of columns; see [Reading a Subset of Columns](#reading-a-subset-of-columns).
 
+A row group's column chunks follow the file schema's leaves in order, as the format requires, so the reader takes each column's chunk from its leaf's position rather than from the chunk's stored `path_in_schema`, like `InternalFooter`. A row group whose chunk count differs from the file's leaf count fails the read. `ReadColumnIndex` also checks page bounds against the leaf at the chunk's position, for every column. Up to v3.14.0, row reads, column reads, and bloom filter lookups matched chunks by stored path, so a corrupt path failed with `Column not found` and two swapped paths read each other's data; `ReadColumnIndex` checked bounds against the column the stored path named, skipping columns outside a projected reader schema.
+
 Reader footers expose schema and column paths as stored in the Parquet file. Use `ParquetReader.InternalFooter()` when a tool needs a copy with internal Go schema names:
 
 - Columns outside a projected reader schema keep their file names.

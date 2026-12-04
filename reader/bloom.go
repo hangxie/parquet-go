@@ -102,15 +102,17 @@ func (pr *ParquetReader) locateColumnChunk(columnPath string, rowGroupIndex int)
 		return nil, nil, 0, fmt.Errorf("column %q not found in row group %d", columnPath, rowGroupIndex)
 	}
 
-	for i, cc := range rg.Columns {
-		if cc == nil || cc.MetaData == nil {
-			continue
-		}
-		if columnPathToInPath(pr.SchemaHandler, pr.fileSchemaHandler, cc.MetaData.GetPathInSchema(), pr.caseInsensitive) == inPath {
-			return rg, cc, i, nil
-		}
+	leaf := pr.columnSchema.leafOrdinal(pr.SchemaHandler, pr.fileSchemaHandler, inPath, pr.caseInsensitive)
+	i, err := locateChunk(rg.Columns, int64(rowGroupIndex), pr.fileSchemaHandler(), leaf, func(path []string) bool {
+		return columnPathToInPath(pr.SchemaHandler, pr.fileSchemaHandler, path, pr.caseInsensitive) == inPath
+	})
+	if err != nil {
+		return nil, nil, 0, err
 	}
-	return nil, nil, 0, fmt.Errorf("column %q not found in row group %d", columnPath, rowGroupIndex)
+	if i < 0 {
+		return nil, nil, 0, fmt.Errorf("column %q not found in row group %d", columnPath, rowGroupIndex)
+	}
+	return rg, rg.Columns[i], i, nil
 }
 
 // checkFixedWidth rejects a byte value that is not as wide as its FIXED_LEN_BYTE_ARRAY or INT96 column.

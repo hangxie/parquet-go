@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -115,13 +116,27 @@ func TestColumnSchemaMissingPaths(t *testing.T) {
 	type nested struct {
 		Group requested `parquet:"name=group"`
 	}
-	file, err = schema.NewSchemaHandlerFromStruct(new(nested))
-	require.NoError(t, err)
+	file = footerSchemaHandler(t, writeFooterTestParquet(t, new(nested), nested{}))
 	dest, err = schema.NewSchemaHandlerFromStruct(new(nested))
 	require.NoError(t, err)
 	path := dest.ValueColumns[0]
 	delete(dest.MapIndex, common.PathToStr(common.StrToPath(path)[:2]))
 	require.ErrorContains(t, mapping.validate(dest, fileSchema, path, false), "column group.value: get repetition type")
+}
+
+func TestColumnSchemaMappingConcurrentLookups(t *testing.T) {
+	file := footerSchemaHandler(t, writeStoredPathRows(t))
+	requested, err := schema.NewSchemaHandlerFromStruct(new(storedPathRow))
+	require.NoError(t, err)
+	// A column reader builds no buffers at open, so concurrent bloom filter lookups may each start the match.
+	var mapping columnSchemaMapping
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			require.Equal(t, 1, mapping.leafOrdinal(requested, func() *schema.SchemaHandler { return file }, requested.ValueColumns[1], false))
+		})
+	}
+	wg.Wait()
 }
 
 func TestStandaloneColumnListAliases(t *testing.T) {

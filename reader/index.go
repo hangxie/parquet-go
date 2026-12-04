@@ -44,22 +44,11 @@ func (pr *ParquetReader) ReadColumnIndexWithContext(ctx context.Context, rowGrou
 	if err := readCompactThrift(ctx, buf, index); err != nil {
 		return nil, fmt.Errorf("read column index: %w", err)
 	}
-	if schemaElement := pr.indexSchemaElement(column); schemaElement != nil && !validColumnIndexBounds(schemaElement, index) {
+	// The chunk holds the file leaf at its position, whatever its stored path names.
+	if leaf := fileLeaf(pr.Footer, columnIndex); leaf != nil && !validColumnIndexBounds(leaf, index) {
 		return nil, nil
 	}
 	return index, nil
-}
-
-func (pr *ParquetReader) indexSchemaElement(column *parquet.ColumnChunk) *parquet.SchemaElement {
-	if pr.SchemaHandler == nil || column == nil || column.MetaData == nil {
-		return nil
-	}
-	path := columnPathToInPath(pr.SchemaHandler, pr.fileSchemaHandler, column.MetaData.GetPathInSchema(), pr.caseInsensitive)
-	index, ok := pr.SchemaHandler.MapIndex[path]
-	if !ok || index < 0 || int(index) >= len(pr.SchemaHandler.SchemaElements) {
-		return nil
-	}
-	return pr.SchemaHandler.SchemaElements[index]
 }
 
 func validColumnIndexBounds(schemaElement *parquet.SchemaElement, index *parquet.ColumnIndex) bool {

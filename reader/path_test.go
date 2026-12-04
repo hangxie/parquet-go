@@ -155,13 +155,14 @@ func TestColumnPathToInPath(t *testing.T) {
 }
 
 func TestColumnMetaDataForRead(t *testing.T) {
-	require.Nil(t, columnMetaDataForRead(testPathSchemaHandler(), nil, nil, false))
+	require.Nil(t, columnMetaDataForRead(nil, common.PathToStr([]string{"Root", "ColL1"})))
 
+	// The stored path is ignored, so a corrupt one still decodes as the column read.
 	meta := &parquet.ColumnMetaData{
 		PathInSchema: []string{"col_l1"},
 		NumValues:    7,
 	}
-	readMeta := columnMetaDataForRead(testPathSchemaHandler(), nil, meta, false)
+	readMeta := columnMetaDataForRead(meta, common.PathToStr([]string{"Root", "ColL1"}))
 
 	require.NotSame(t, meta, readMeta)
 	require.Equal(t, []string{"col_l1"}, meta.PathInSchema)
