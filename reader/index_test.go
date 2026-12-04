@@ -12,7 +12,6 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/encryption"
 	"github.com/hangxie/parquet-go/v3/parquet"
-	"github.com/hangxie/parquet-go/v3/schema"
 	"github.com/hangxie/parquet-go/v3/source"
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 )
@@ -150,10 +149,8 @@ func TestReadColumnIndexInvalidBounds(t *testing.T) {
 			}
 			buf := serializeThrift(t, columnIndex)
 			pr := indexTestReader(buf, false, nil, nil, int32(len(buf)), 0)
-			root := &parquet.SchemaElement{Name: "root", NumChildren: common.ToPtr(int32(1))}
-			sh, schemaErr := schema.NewSchemaHandlerFromSchemaListWithError([]*parquet.SchemaElement{root, tc.element})
-			require.NoError(t, schemaErr)
-			pr.SchemaHandler = sh
+			// Bounds decode by the file's leaf at the chunk's position.
+			pr.Footer.Schema = []*parquet.SchemaElement{{Name: "root", NumChildren: common.ToPtr(int32(1))}, tc.element}
 			pr.Footer.RowGroups[0].Columns[0].MetaData = &parquet.ColumnMetaData{PathInSchema: []string{"leaf"}}
 
 			got, err := pr.ReadColumnIndex(0, 0)

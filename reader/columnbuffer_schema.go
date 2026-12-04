@@ -3,17 +3,21 @@ package reader
 import (
 	"fmt"
 	"iter"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
 
-// columnSchemaMapping indexes the original file leaves by their paths in a reader schema.
+// columnSchemaMapping indexes the original file leaves, by ordinal, by their paths in a reader schema.
 type columnSchemaMapping struct {
+	mu         sync.Mutex // concurrent bloom filter lookups may each start the match
 	requested  *schema.SchemaHandler
-	fileLeaves map[string]string
+	fileLeaves map[string]int
+	leafPaths  [][]*parquet.SchemaElement // each file leaf's elements below the root, by ordinal
 }
 
 func (m *columnSchemaMapping) validate(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, path string, caseInsensitive bool) error {
@@ -22,21 +26,12 @@ func (m *columnSchemaMapping) validate(requested *schema.SchemaHandler, fileSche
 	if !ok || file == nil || file == requested {
 		return nil
 	}
-	if m.requested != requested {
-		m.requested = requested
-		m.fileLeaves = matchFileLeaves(requested, fileSchema, caseInsensitive)
-	}
-	filePath, found := m.fileLeaves[path]
-	if !found {
+	leaf := m.leafOrdinal(requested, fileSchema, path, caseInsensitive)
+	if leaf < 0 {
 		return fmt.Errorf("column not found in file schema: %s", columnDisplayName(requested, path))
 	}
-	external := common.StrToPath(file.InPathToExPath[filePath])[1:]
-	fileParts := common.StrToPath(filePath)
-	elements := make([]*parquet.SchemaElement, len(external))
-	for i := range elements {
-		elements[i] = file.SchemaElements[file.MapIndex[common.PathToStr(fileParts[:i+2])]]
-	}
-	return validateLeaf(requested, path, index, elements, external)
+	elements := m.leafPaths[leaf]
+	return validateLeaf(requested, path, index, elements, elementNames(elements))
 }
 
 func validateLeaf(requested *schema.SchemaHandler, path string, index int32, elements []*parquet.SchemaElement, external []string) error {
@@ -63,25 +58,80 @@ func validateLeaf(requested *schema.SchemaHandler, path string, index int32, ele
 	return nil
 }
 
-func matchFileLeaves(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, caseInsensitive bool) map[string]string {
-	file := fileSchema()
-	leaves := make(map[string]string, len(file.ValueColumns))
-	for _, leaf := range file.ValueColumns {
-		parts := common.StrToPath(file.InPathToExPath[leaf])[1:]
-		readerPath := columnPathToInPath(requested, fileSchema, parts, caseInsensitive)
-		// NextRowGroup selects the first matching chunk in file order.
-		if _, found := leaves[readerPath]; !found {
-			leaves[readerPath] = leaf
-		}
+// leafOrdinal returns the ordinal of the file leaf that path in requested reads, or -1.
+func (m *columnSchemaMapping) leafOrdinal(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, path string, caseInsensitive bool) int {
+	if fileSchema() == nil {
+		return -1
 	}
-	return leaves
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.requested != requested {
+		m.requested = requested
+		m.fileLeaves, m.leafPaths = matchFileLeaves(requested, fileSchema, caseInsensitive)
+	}
+	if leaf, ok := m.fileLeaves[path]; ok {
+		return leaf
+	}
+	return -1
 }
 
-func (cbt *ColumnBufferType) validateStandaloneColumn(ordinal int) error {
+func matchFileLeaves(requested *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, caseInsensitive bool) (map[string]int, [][]*parquet.SchemaElement) {
+	file := fileSchema()
+	leaves := make(map[string]int, len(file.ValueColumns))
+	paths := make([][]*parquet.SchemaElement, 0, len(file.ValueColumns))
+	// The file's own names keep apart siblings such as foo and Foo, which share one internal path.
+	for i, elements := range schemaLeafPaths(file.SchemaElements) {
+		elements = slices.Clone(elements)
+		paths = append(paths, elements)
+		readerPath := columnPathToInPath(requested, fileSchema, elementNames(elements), caseInsensitive)
+		// Of several leaves that match one reader path, as case folding allows, the first is read.
+		if _, found := leaves[readerPath]; !found {
+			leaves[readerPath] = i
+		}
+	}
+	return leaves, paths
+}
+
+func elementNames(elements []*parquet.SchemaElement) []string {
+	names := make([]string, len(elements))
+	for i, element := range elements {
+		names[i] = element.GetName()
+	}
+	return names
+}
+
+// locateChunk returns the position of file leaf leaf's chunk, or -1; without a file schema it matches stored paths instead.
+func locateChunk(chunks []*parquet.ColumnChunk, rowGroup int64, file *schema.SchemaHandler, leaf int, matches func(path []string) bool) (int, error) {
+	if file == nil {
+		for i, chunk := range chunks {
+			if chunk != nil && chunk.MetaData != nil && matches(chunk.MetaData.GetPathInSchema()) {
+				return i, nil
+			}
+		}
+		return -1, nil
+	}
+	// Chunks follow the file's leaf order, so a corrupt stored path still finds its chunk.
+	if len(chunks) != len(file.ValueColumns) {
+		return -1, fmt.Errorf("row group %d has %d column chunks for %d leaf columns", rowGroup, len(chunks), len(file.ValueColumns))
+	}
+	if leaf < 0 {
+		return -1, nil
+	}
+	if chunks[leaf] == nil || chunks[leaf].MetaData == nil {
+		return -1, fmt.Errorf("row group %d column chunk %d has no metadata", rowGroup, leaf)
+	}
+	return leaf, nil
+}
+
+func (cbt *ColumnBufferType) validateStandaloneColumn() error {
 	requested, path := cbt.SchemaHandler, cbt.PathStr
 	index, ok := requested.MapIndex[path]
 	if !ok || len(cbt.Footer.RowGroups) == 0 || len(cbt.Footer.Schema) == 0 || cbt.Footer.Schema[0] == nil {
 		return nil
+	}
+	ordinal, err := cbt.chunkIndex(0)
+	if err != nil {
+		return fmt.Errorf("column %s: %w", columnDisplayName(requested, path), err)
 	}
 	inPath := common.StrToPath(path)
 	external := common.StrToPath(requested.InPathToExPath[path])[1:]

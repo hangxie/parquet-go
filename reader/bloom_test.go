@@ -731,12 +731,11 @@ func TestBloomFilterSize(t *testing.T) {
 	t.Run("column_missing_from_row_group", func(t *testing.T) {
 		pr := openReader(t, writeMultiRowGroup(t, 1))
 
-		// A chunk without metadata is skipped, leaving the column unresolvable.
 		rg := pr.Footer.RowGroups[0]
 		rg.Columns[columnIndex(t, rg, "id")].MetaData = nil
 
 		_, err := pr.BloomFilterSize(context.Background(), "id", 0)
-		require.ErrorContains(t, err, "not found")
+		require.ErrorContains(t, err, "has no metadata")
 	})
 
 	t.Run("canceled_context", func(t *testing.T) {

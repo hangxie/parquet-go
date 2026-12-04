@@ -43,6 +43,7 @@ type ColumnBufferType struct {
 	caseInsensitive   bool
 	chunkReadMetaData *parquet.ColumnMetaData
 	fileSchema        func() *schema.SchemaHandler // footer schema lookup
+	leafOrdinal       int                          // position of the file leaf read, and of its chunk in each row group
 
 	// dataTableNumRowsNormalized records that the increment converting DataTableNumRows
 	// from "one less than actual" to the real count has already been applied at
@@ -104,10 +105,14 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 		fileSchema:       fileSchema,
 	}
 
-	ordinal := res.nextColumnIndex()
+	standalone := mapping == nil
+	if standalone {
+		mapping = new(columnSchemaMapping)
+	}
+	res.leafOrdinal = mapping.leafOrdinal(schemaHandler, fileSchema, pathStr, caseInsensitive)
 	var schemaErr error
-	if mapping == nil {
-		schemaErr = res.validateStandaloneColumn(ordinal)
+	if standalone {
+		schemaErr = res.validateStandaloneColumn()
 	} else {
 		schemaErr = mapping.validate(schemaHandler, fileSchema, pathStr, caseInsensitive)
 	}
@@ -123,7 +128,7 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 		return nil, fmt.Errorf("column %s: clone file reader: %w", columnDisplayName(schemaHandler, pathStr), err)
 	}
 	res.PFile = newPFile
-	if err := res.advanceRowGroup(ordinal); err != nil && err != io.EOF {
+	if err := res.advanceRowGroup(); err != nil && err != io.EOF {
 		// res is discarded, so close its file handle to avoid leaking the clone
 		// (or an external reader NextRowGroup opened before failing).
 		if res.PFile != nil {
@@ -135,26 +140,21 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 }
 
 func (cbt *ColumnBufferType) NextRowGroup() error {
-	return cbt.advanceRowGroup(cbt.nextColumnIndex())
+	return cbt.advanceRowGroup()
 }
 
-// nextColumnIndex finds the chunk that the next row group will decode.
-func (cbt *ColumnBufferType) nextColumnIndex() int {
-	if cbt.Footer == nil || cbt.RowGroupIndex >= int64(len(cbt.Footer.RowGroups)) {
-		return -1
+// chunkIndex returns the position of the column's chunk in row group rowGroup, or -1 when it has none.
+func (cbt *ColumnBufferType) chunkIndex(rowGroup int64) (int, error) {
+	var file *schema.SchemaHandler
+	if cbt.fileSchema != nil {
+		file = cbt.fileSchema()
 	}
-	for i, chunk := range cbt.Footer.RowGroups[cbt.RowGroupIndex].GetColumns() {
-		if chunk == nil || chunk.MetaData == nil {
-			continue
-		}
-		if columnPathToInPath(cbt.SchemaHandler, cbt.fileSchema, chunk.MetaData.GetPathInSchema(), cbt.caseInsensitive) == cbt.PathStr {
-			return i
-		}
-	}
-	return -1
+	return locateChunk(cbt.Footer.RowGroups[rowGroup].GetColumns(), rowGroup, file, cbt.leafOrdinal, func(path []string) bool {
+		return columnPathToInPath(cbt.SchemaHandler, cbt.fileSchema, path, cbt.caseInsensitive) == cbt.PathStr
+	})
 }
 
-func (cbt *ColumnBufferType) advanceRowGroup(i int) error {
+func (cbt *ColumnBufferType) advanceRowGroup() error {
 	if cbt.Footer == nil {
 		return io.EOF
 	}
@@ -180,13 +180,17 @@ func (cbt *ColumnBufferType) advanceRowGroup(i int) error {
 	cbt.RowGroupIndex++
 	cbt.chunkReadMetaData = nil
 
-	columnChunks := rowGroups[cbt.RowGroupIndex-1].GetColumns()
+	i, err := cbt.chunkIndex(cbt.RowGroupIndex - 1)
+	if err != nil {
+		return fmt.Errorf("[NextRowGroup] %w", err)
+	}
 	if i < 0 {
 		return fmt.Errorf("[NextRowGroup] Column not found: %v", columnDisplayName(cbt.SchemaHandler, cbt.PathStr))
 	}
 
+	columnChunks := rowGroups[cbt.RowGroupIndex-1].GetColumns()
 	cbt.ChunkHeader = columnChunks[i]
-	cbt.chunkReadMetaData = columnMetaDataForRead(cbt.SchemaHandler, cbt.fileSchema, cbt.ChunkHeader.MetaData, cbt.caseInsensitive)
+	cbt.chunkReadMetaData = columnMetaDataForRead(cbt.ChunkHeader.MetaData, cbt.PathStr)
 	cbt.ColumnOrdinal = int16(i)
 	if cbt.Reader != nil {
 		if err := cbt.Reader.configureOptionalPageDecryptor(cbt, rowGroups[cbt.RowGroupIndex-1], int16(i)); err != nil {
@@ -249,7 +253,7 @@ func (cbt *ColumnBufferType) readMetaData() *parquet.ColumnMetaData {
 	if cbt.ChunkHeader == nil {
 		return nil
 	}
-	return columnMetaDataForRead(cbt.SchemaHandler, cbt.fileSchema, cbt.ChunkHeader.MetaData, cbt.caseInsensitive)
+	return columnMetaDataForRead(cbt.ChunkHeader.MetaData, cbt.PathStr)
 }
 
 func columnDisplayName(sh *schema.SchemaHandler, path string) string {

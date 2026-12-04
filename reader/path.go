@@ -125,17 +125,12 @@ func listElementInPath(sh *schema.SchemaHandler, inPath string) (string, bool) {
 	return elementPath, true
 }
 
-func columnMetaDataForRead(sh *schema.SchemaHandler, fileSchema func() *schema.SchemaHandler, meta *parquet.ColumnMetaData, caseInsensitive bool) *parquet.ColumnMetaData {
+// columnMetaDataForRead returns a copy of meta whose path is inPath without its root, as pages decode by that path.
+func columnMetaDataForRead(meta *parquet.ColumnMetaData, inPath string) *parquet.ColumnMetaData {
 	if meta == nil {
 		return nil
 	}
-
-	inPath := common.StrToPath(columnPathToInPath(sh, fileSchema, meta.GetPathInSchema(), caseInsensitive))
-	if len(inPath) > 0 {
-		inPath = inPath[1:]
-	}
-
 	metaCopy := *meta
-	metaCopy.PathInSchema = append([]string(nil), inPath...)
+	metaCopy.PathInSchema = common.StrToPath(inPath)[1:]
 	return &metaCopy
 }

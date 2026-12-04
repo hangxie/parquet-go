@@ -915,7 +915,7 @@ func TestReadEmptySchema(t *testing.T) {
 	}{
 		"no-row-groups":     {schema: emptyRoot, rowGroups: []*parquet.RowGroup{}},
 		"empty-row-group":   {schema: emptyRoot, rowGroups: []*parquet.RowGroup{{Columns: []*parquet.ColumnChunk{}}}},
-		"column-no-chunk":   {rowGroups: []*parquet.RowGroup{{Columns: []*parquet.ColumnChunk{}}}, errMsg: "Column not found"},
+		"column-no-chunk":   {rowGroups: []*parquet.RowGroup{{Columns: []*parquet.ColumnChunk{}}}, errMsg: "row group 0 has 0 column chunks for 1 leaf columns"},
 		"column-no-row-grp": {rowGroups: []*parquet.RowGroup{}},
 	}
 	for name, tc := range testCases {

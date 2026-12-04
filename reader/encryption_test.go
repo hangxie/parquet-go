@@ -2167,6 +2167,31 @@ func buildPlaintextEncryptedFooterFile(t *testing.T, key, aadPrefix, fileUnique 
 	return file
 }
 
+// rewriteEncryptedFooter decrypts an AES-GCM encrypted footer, lets mutate change it, and encrypts it again with the same key and AAD.
+func rewriteEncryptedFooter(t *testing.T, data, footerKey []byte, mutate func(*parquet.FileMetaData)) []byte {
+	t.Helper()
+	ctx := context.Background()
+	size := int(binary.LittleEndian.Uint32(data[len(data)-8:]))
+	start := len(data) - 8 - size
+	section := data[start : len(data)-8]
+	fileCrypto, consumed, err := readFileCryptoMetaData(ctx, section)
+	require.NoError(t, err)
+	module, err := encryption.DecodeModule(section[consumed:])
+	require.NoError(t, err)
+	algorithm := fileCrypto.GetEncryptionAlgorithm().GetAES_GCM_V1()
+	aad := encryption.AAD(algorithm.GetAadPrefix(), algorithm.GetAadFileUnique(), encryption.ModuleFooter, 0, 0, 0)
+	plain, err := encryption.DecryptGCM(footerKey, aad, module)
+	require.NoError(t, err)
+	footer, err := readFileMetaDataFromBytes(ctx, plain)
+	require.NoError(t, err)
+	mutate(footer)
+
+	section = append(append([]byte(nil), section[:consumed]...), encryptGCMModule(t, footerKey, aad, serializeThrift(t, footer))...)
+	out := append(append([]byte(nil), data[:start]...), section...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(section)))
+	return append(out, common.MagicBytesEncrypted...)
+}
+
 func serializeThrift(t *testing.T, value thrift.TStruct) []byte {
 	t.Helper()
 	serializer := thrift.NewTSerializer()
