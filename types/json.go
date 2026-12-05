@@ -204,12 +204,12 @@ func parquetTypeToJSONTypeWithConverted(val any, pT *parquet.Type, cT *parquet.C
 		parquet.ConvertedType_INT_32, parquet.ConvertedType_INT_64:
 		return val, nil
 	case parquet.ConvertedType_TIME_MILLIS:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return TIME_MILLISToTimeFormat(v), nil
 		}
 		return val, nil
 	case parquet.ConvertedType_TIME_MICROS:
-		if v, ok := val.(int64); ok {
+		if v, ok := valueInt64(val); ok {
 			return TIME_MICROSToTimeFormat(v), nil
 		}
 		return val, nil
@@ -218,32 +218,32 @@ func parquetTypeToJSONTypeWithConverted(val any, pT *parquet.Type, cT *parquet.C
 	case parquet.ConvertedType_TIMESTAMP_MICROS:
 		return ConvertTimestampValue(val, parquet.ConvertedType_TIMESTAMP_MICROS), nil
 	case parquet.ConvertedType_INT_8:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return int8(v), errNarrowInteger(v, &intType8)
 		}
 		return val, nil
 	case parquet.ConvertedType_INT_16:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return int16(v), errNarrowInteger(v, &intType16)
 		}
 		return val, nil
 	case parquet.ConvertedType_UINT_8:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return uint8(v), errNarrowInteger(v, &uintType8)
 		}
 		return val, nil
 	case parquet.ConvertedType_UINT_16:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return uint16(v), errNarrowInteger(v, &uintType16)
 		}
 		return val, nil
 	case parquet.ConvertedType_UINT_32:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return uint32(v), nil
 		}
 		return val, nil
 	case parquet.ConvertedType_UINT_64:
-		if v, ok := val.(int64); ok {
+		if v, ok := valueInt64(val); ok {
 			return uint64(v), nil
 		}
 		return val, nil

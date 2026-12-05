@@ -156,17 +156,17 @@ func ConvertTimeLogicalValue(val any, timeType *parquet.TimeType) any {
 
 	if timeType.Unit != nil {
 		if timeType.Unit.IsSetMILLIS() {
-			if v, ok := val.(int32); ok {
+			if v, ok := valueInt32(val); ok {
 				return TIME_MILLISToTimeFormat(v)
 			}
 		}
 		if timeType.Unit.IsSetMICROS() {
-			if v, ok := val.(int64); ok {
+			if v, ok := valueInt64(val); ok {
 				return TIME_MICROSToTimeFormat(v)
 			}
 		}
 		if timeType.Unit.IsSetNANOS() {
-			if v, ok := val.(int64); ok {
+			if v, ok := valueInt64(val); ok {
 				return formatTimeOfDay(v, uint64(time.Second/time.Nanosecond), 9)
 			}
 		}

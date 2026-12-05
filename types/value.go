@@ -72,6 +72,34 @@ func valueBytes(val any) ([]byte, bool) {
 	return nil, false
 }
 
+// valueInt32 reads an INT32 value, including one held in a type defined from int32.
+func valueInt32(val any) (int32, bool) {
+	v, ok := val.(int32)
+	if !ok {
+		v, ok = namedInteger[int32](val)
+	}
+	return v, ok
+}
+
+// valueInt64 reads an INT64 value, including one held in a type defined from int64.
+func valueInt64(val any) (int64, bool) {
+	v, ok := val.(int64)
+	if !ok {
+		v, ok = namedInteger[int64](val)
+	}
+	return v, ok
+}
+
+// namedInteger reads a value whose type is defined from T, kept out of line so its callers inline.
+//
+//go:noinline
+func namedInteger[T int32 | int64](val any) (T, bool) {
+	if rv := reflect.ValueOf(val); rv.Kind() == reflect.TypeFor[T]().Kind() {
+		return T(rv.Int()), true
+	}
+	return 0, false
+}
+
 // fixedLenByteArrayWidthError reports a FIXED_LEN_BYTE_ARRAY value that is not as wide as its column.
 func fixedLenByteArrayWidthError(val any, pT *parquet.Type, length int) error {
 	if pT == nil || *pT != parquet.Type_FIXED_LEN_BYTE_ARRAY || length <= 0 {

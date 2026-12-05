@@ -68,11 +68,11 @@ func DECIMAL_BYTE_ARRAY_ToString(dec []byte, precision, scale int) string {
 func ConvertDecimalValue(val any, pT *parquet.Type, precision, scale int) any {
 	switch *pT {
 	case parquet.Type_INT32:
-		if v, ok := val.(int32); ok {
+		if v, ok := valueInt32(val); ok {
 			return json.Number(DECIMAL_INT_ToString(int64(v), precision, scale))
 		}
 	case parquet.Type_INT64:
-		if v, ok := val.(int64); ok {
+		if v, ok := valueInt64(val); ok {
 			return json.Number(DECIMAL_INT_ToString(v, precision, scale))
 		}
 	case parquet.Type_BYTE_ARRAY, parquet.Type_FIXED_LEN_BYTE_ARRAY:
