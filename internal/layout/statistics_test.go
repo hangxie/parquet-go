@@ -383,6 +383,18 @@ func TestDictionaryDistinctCount(t *testing.T) {
 			expected:     nil,
 		},
 		{
+			name:         "both-zero-signs-count-once",
+			pages:        []*Page{floatDictPage(0.0, 3.0, math.Copysign(0, -1))},
+			physicalType: parquet.Type_DOUBLE,
+			expected:     common.ToPtr(int64(2)),
+		},
+		{
+			name:         "double-dictionary-with-invalid-value",
+			pages:        []*Page{floatDictPage("invalid")},
+			physicalType: parquet.Type_DOUBLE,
+			expected:     nil,
+		},
+		{
 			name:         "double-dictionary-without-values",
 			pages:        []*Page{dictPage(2), dataPage(parquet.Encoding_RLE_DICTIONARY)},
 			physicalType: parquet.Type_DOUBLE,

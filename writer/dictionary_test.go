@@ -222,7 +222,6 @@ func TestDictionaryDistinctCountFloatNaN(t *testing.T) {
 	}
 
 	t.Run("nan_omits_distinct_count", func(t *testing.T) {
-		// Each NaN takes a dictionary entry of its own, overstating the distinct value count.
 		stats := write(t, []float64{1.0, math.NaN(), 2.0, math.NaN(), math.NaN(), 1.0})
 		require.Nil(t, stats.DistinctCount)
 	})
@@ -388,5 +387,44 @@ func TestDictionaryDistinctCountAcrossRowGroups(t *testing.T) {
 		stats := pw.Footer.RowGroups[i].Columns[0].MetaData.Statistics
 		require.NotNil(t, stats.DistinctCount, "row group %d", i)
 		require.Equal(t, expected, *stats.DistinctCount, "row group %d", i)
+	}
+}
+
+func TestDictionarySignedZero(t *testing.T) {
+	type Row struct {
+		Float  float32 `parquet:"name=f, type=FLOAT, encoding=RLE_DICTIONARY"`
+		Double float64 `parquet:"name=d, type=DOUBLE, encoding=RLE_DICTIONARY"`
+	}
+	negativeZero := math.Copysign(0, -1)
+	for _, tc := range []struct {
+		name   string
+		values []float64
+	}{
+		{"positive_first", []float64{0, negativeZero, 1, 0}},
+		{"negative_first", []float64{negativeZero, 0, 1, negativeZero}},
+		{"negative_only", []float64{negativeZero, 1, negativeZero}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pw, buf, err := createTestParquetWriter(new(Row), WithNP(1))
+			require.NoError(t, err)
+			for _, value := range tc.values {
+				require.NoError(t, pw.Write(Row{Float: float32(value), Double: value}))
+			}
+			require.NoError(t, pw.WriteStop())
+
+			pr, pf, err := createTestParquetReader(buf.Bytes(), new(Row), reader.WithNP(1))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pf.Close()) }()
+			defer func() { require.NoError(t, pr.ReadStopWithContext(t.Context())) }()
+			got := make([]Row, len(tc.values))
+			require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+			for i, want := range tc.values {
+				require.Equal(t, math.Float32bits(float32(want)), math.Float32bits(got[i].Float))
+				require.Equal(t, math.Float64bits(want), math.Float64bits(got[i].Double))
+			}
+			for _, column := range pr.Footer.RowGroups[0].Columns {
+				require.Equal(t, int64(2), column.MetaData.Statistics.GetDistinctCount())
+			}
+		})
 	}
 }
