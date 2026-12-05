@@ -72,35 +72,18 @@ func TestResolveMetadata(t *testing.T) {
 	})
 }
 
-func TestEffectiveMetadataForTyped(t *testing.T) {
-	fallback := []byte{0xAA, 0xBB, 0xCC}
-
-	t.Run("metadata_set_with_byte_slice_value", func(t *testing.T) {
-		meta := []byte{0x01, 0x00, 0x00}
-		result := effectiveMetadataForTyped([]any{meta}, true, fallback)
-		require.Equal(t, meta, result)
-	})
-
-	t.Run("metadata_set_with_string_value", func(t *testing.T) {
-		meta := "\x01\x00\x00"
-		result := effectiveMetadataForTyped([]any{meta}, true, fallback)
-		require.Equal(t, []byte(meta), result)
-	})
-
-	t.Run("not_set_returns_fallback", func(t *testing.T) {
-		result := effectiveMetadataForTyped([]any{[]byte{0x01}}, false, fallback)
-		require.Equal(t, fallback, result)
-	})
-
-	t.Run("set_but_empty_values_returns_fallback", func(t *testing.T) {
-		result := effectiveMetadataForTyped([]any{}, true, fallback)
-		require.Equal(t, fallback, result)
-	})
-
-	t.Run("set_but_unexpected_type_returns_fallback", func(t *testing.T) {
-		result := effectiveMetadataForTyped([]any{int32(99)}, true, fallback)
-		require.Equal(t, fallback, result)
-	})
+func TestMetadataForElements(t *testing.T) {
+	inherited := elementMetadata{{1}, {2}}
+	got, err := metadataForElements(nil, inherited)
+	require.NoError(t, err)
+	require.Equal(t, inherited, got)
+	got, err = metadataForElements([]any{nil, "own"}, inherited)
+	require.NoError(t, err)
+	require.Equal(t, elementMetadata{{1}, []byte("own")}, got)
+	_, err = metadataForElements([]any{nil, 99}, inherited)
+	require.ErrorContains(t, err, "variant element 1 metadata")
+	require.Equal(t, defaultVariantMetadata, inherited.at(2))
+	require.Equal(t, []byte{1}, inherited[:1].at(2))
 }
 
 func TestIsVariantResultNull(t *testing.T) {
@@ -130,44 +113,37 @@ func TestBuildVariantResults(t *testing.T) {
 	value := types.EncodeVariantInt8(7)
 
 	t.Run("happy_path_with_metadata_value_typed", func(t *testing.T) {
-		metadataValues := []any{metadata}
+		metadataValues := elementMetadata{metadata}
 		valueValues := []any{value}
 		typedValueValues := []any{nil}
 
-		results, err := buildVariantResults(1, metadataValues, valueValues, typedValueValues, defaultVariantMetadata)
+		results, err := buildVariantResults(1, valueValues, typedValueValues, metadataValues)
 		require.NoError(t, err)
 		require.Len(t, results, 1)
 		require.Equal(t, metadata, results[0].Metadata)
 	})
 
 	t.Run("metadata_from_fallback_when_not_provided", func(t *testing.T) {
-		results, err := buildVariantResults(1, nil, []any{value}, nil, metadata)
+		results, err := buildVariantResults(1, []any{value}, nil, elementMetadata{metadata})
 		require.NoError(t, err)
 		require.Len(t, results, 1)
 		require.Equal(t, metadata, results[0].Metadata)
 	})
 
-	t.Run("invalid_metadata_type_returns_error", func(t *testing.T) {
-		metadataValues := []any{int32(99)} // unexpected type
-		results, err := buildVariantResults(1, metadataValues, nil, nil, nil)
-		require.Error(t, err)
-		require.Nil(t, results)
-	})
-
 	t.Run("invalid_value_type_returns_error", func(t *testing.T) {
-		metadataValues := []any{metadata}
+		metadataValues := elementMetadata{metadata}
 		valueValues := []any{int32(99)} // unexpected type for value
-		results, err := buildVariantResults(1, metadataValues, valueValues, nil, defaultVariantMetadata)
+		results, err := buildVariantResults(1, valueValues, nil, metadataValues)
 		require.Error(t, err)
 		require.Nil(t, results)
 	})
 
 	t.Run("multiple_elements", func(t *testing.T) {
 		val2 := types.EncodeVariantInt8(8)
-		metadataValues := []any{metadata, metadata}
+		metadataValues := elementMetadata{metadata, metadata}
 		valueValues := []any{value, val2}
 
-		results, err := buildVariantResults(2, metadataValues, valueValues, nil, defaultVariantMetadata)
+		results, err := buildVariantResults(2, valueValues, nil, metadataValues)
 		require.NoError(t, err)
 		require.Len(t, results, 2)
 	})

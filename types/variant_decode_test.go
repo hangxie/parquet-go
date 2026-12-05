@@ -731,7 +731,7 @@ func TestDecodeVariantValueAt_OutOfBounds(t *testing.T) {
 	meta := &variantMetadata{dictionary: []string{}}
 	// Try to decode at offset beyond data length
 	budget := 1024
-	_, _, err := decodeVariantValueAt(data, 5, meta, &budget)
+	_, _, err := variantDecoder{variantMetadata: meta}.decodeVariantValueAt(data, 5, &budget)
 	if err == nil {
 		t.Error("expected error for offset out of bounds")
 	}
@@ -742,7 +742,7 @@ func TestDecodeVariantValueAt_BudgetExhausted(t *testing.T) {
 	// fuzzing found with arrays of same-offset references. Once exhausted, any
 	// further decode must error rather than recurse.
 	budget := 0
-	_, _, err := decodeVariantValueAt([]byte{0x00}, 0, &variantMetadata{}, &budget)
+	_, _, err := variantDecoder{variantMetadata: &variantMetadata{}}.decodeVariantValueAt([]byte{0x00}, 0, &budget)
 	if err == nil {
 		t.Error("expected error when decode budget is exhausted")
 	}
@@ -785,7 +785,7 @@ func TestDecodeVariantValueConsumedLength(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			budget := 1024
-			consumed, _, err := decodeVariantValueAt(tt.value, 0, &variantMetadata{dictionary: []string{"x"}}, &budget)
+			consumed, _, err := variantDecoder{variantMetadata: &variantMetadata{dictionary: []string{"x"}}}.decodeVariantValueAt(tt.value, 0, &budget)
 			require.NoError(t, err)
 			require.Equal(t, len(tt.value), consumed)
 		})
@@ -917,4 +917,23 @@ func TestConvertVariantValueTrailingData(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnrenderable)
 	require.ErrorContains(t, err, "decode value")
 	require.Equal(t, map[string]any{"metadata": "AQAA", "value": "BP8="}, got)
+}
+
+func TestEmbeddedVariantScalarValidation(t *testing.T) {
+	src := EncodeVariantMetadata([]string{"b"})
+	dst := EncodeVariantMetadata([]string{"a", "b"})
+	for _, tc := range []struct {
+		name   string
+		scalar []byte
+	}{
+		{"truncated int32", []byte{variantPrimitiveInt32 << 2, 1}},
+		{"truncated short string", []byte{9, 'a'}},
+		{"trailing bytes", []byte{0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Variant{src, EncodeVariantObject([]int{0}, [][]byte{tc.scalar})}
+			_, err := EncodeGoValueAsVariantWithMetadata(v, dst)
+			require.ErrorContains(t, err, "decode embedded variant value")
+		})
+	}
 }

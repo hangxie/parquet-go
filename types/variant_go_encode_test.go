@@ -2,7 +2,9 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -691,4 +693,137 @@ func TestEncodeMapAsVariant_ValueError(t *testing.T) {
 	_, err := EncodeGoValueAsVariantWithMetadata(map[string]any{"ch": make(chan bool)}, metadata)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "encode object field")
+}
+
+func TestAnyToVariantNestedVariant(t *testing.T) {
+	date := []byte{variantPrimitiveDate << 2, 1, 0, 0, 0}
+	inner := Variant{
+		Metadata: EncodeVariantMetadata([]string{"b"}),
+		Value:    EncodeVariantObject([]int{0}, [][]byte{date}),
+	}
+	want, err := ConvertVariantValue(inner)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name        string
+		input, want any
+	}{
+		{"object", inner, want},
+		{"pointer in array", []any{&inner}, []any{want}},
+		{"encoded array", Variant{inner.Metadata, EncodeVariantArray([][]byte{inner.Value})}, []any{want}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := AnyToVariant(map[string]any{"a": tc.input})
+			require.NoError(t, err)
+			require.Equal(t, EncodeVariantMetadata([]string{"a", "b"}), got.Metadata)
+			decoded, err := ConvertVariantValue(got)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"a": tc.want}, decoded)
+		})
+	}
+	encoded, err := EncodeGoValueAsVariantWithMetadata(inner, EncodeVariantMetadata([]string{"z", "a", "b"}))
+	require.NoError(t, err)
+	require.Equal(t, EncodeVariantObject([]int{2}, [][]byte{date}), encoded)
+	_, err = EncodeGoValueAsVariantWithMetadata(inner, EncodeVariantMetadata([]string{"a"}))
+	require.ErrorContains(t, err, `field "b" not in metadata dictionary`)
+}
+
+func TestEmbeddedVariantErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		v       Variant
+		message string
+	}{
+		{"invalid metadata", Variant{[]byte{0xff}, EncodeVariantObject(nil, nil)}, "metadata"},
+		{"invalid object", Variant{EncodeVariantMetadata(nil), []byte{2}}, "num_elements"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := AnyToVariant(map[string]any{"a": tc.v})
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+	got, err := AnyToVariant([]any{Variant{}})
+	require.NoError(t, err)
+	value, err := ConvertVariantValue(got)
+	require.NoError(t, err)
+	require.Equal(t, []any{nil}, value)
+}
+
+func TestEmbedLegacyVariantObject(t *testing.T) {
+	payload := EncodeVariantString(strings.Repeat("x", 252))
+	legacy := EncodeVariantObject([]int{0}, [][]byte{payload})
+	legacy[0] = 0x12 // Legacy header with two-byte offsets and one-byte field IDs.
+	src := EncodeVariantMetadata([]string{"b"})
+	v := Variant{src, legacy}
+	got, err := EncodeGoValueAsVariantWithMetadata(v, src)
+	require.NoError(t, err)
+	require.Equal(t, legacy, got)
+	dst := make([]string, 257)
+	for i := range dst {
+		dst[i] = fmt.Sprintf("a%d", i)
+	}
+	dst[256] = "b"
+	got, err = EncodeGoValueAsVariantWithMetadata(v, EncodeVariantMetadata(dst))
+	require.NoError(t, err)
+	require.Equal(t, EncodeVariantObject([]int{256}, [][]byte{payload}), got)
+}
+
+func TestAnyToVariantMissingEmbeddedMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		id       int
+		metadata []byte
+	}{
+		{"id collides with outer key", 0, nil},
+		{"id outside outer dictionary", 3, []byte{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Variant{tc.metadata, EncodeVariantObject([]int{tc.id}, [][]byte{EncodeVariantInt8(1)})}
+			for _, input := range []any{map[string]any{"a": v}, []any{&v}, struct{ A Variant }{v}} {
+				got, err := AnyToVariant(input)
+				require.ErrorContains(t, err, fmt.Sprintf("field ID %d exceeds dictionary size 0", tc.id))
+				require.Equal(t, Variant{}, got)
+			}
+		})
+	}
+}
+
+func TestEmbeddedVariantWideContainer(t *testing.T) {
+	names := make([]string, 65537)
+	for i := range names {
+		names[i] = fmt.Sprintf("field%d", i)
+	}
+	last := len(names) - 1
+	src := EncodeVariantMetadata(names[last:])
+	dst := EncodeVariantMetadata(names)
+	payload := EncodeVariantString(strings.Repeat("x", 65536))
+	child := EncodeVariantObject([]int{0}, [][]byte{payload})
+	value := EncodeVariantArray([][]byte{child})
+	got, err := EncodeGoValueAsVariantWithMetadata(Variant{src, value}, dst)
+	require.NoError(t, err)
+	require.Equal(t, EncodeVariantArray([][]byte{EncodeVariantObject([]int{last}, [][]byte{payload})}), got)
+
+	_, err = EncodeGoValueAsVariantWithMetadata(Variant{[]byte{0xff}, value}, dst)
+	require.ErrorContains(t, err, "decode embedded variant metadata")
+}
+
+func TestAnyToVariantEmbeddedContainerWithoutFieldIDs(t *testing.T) {
+	scalars := EncodeVariantArray([][]byte{EncodeVariantInt8(1), EncodeVariantString("x")})
+	emptyObject := EncodeVariantObject(nil, nil)
+	for _, tc := range []struct {
+		name  string
+		value []byte
+		want  any
+	}{
+		{"scalar array", scalars, []any{int8(1), "x"}},
+		{"empty object", emptyObject, map[string]any{}},
+		{"nested containers", EncodeVariantArray([][]byte{scalars, emptyObject}), []any{[]any{int8(1), "x"}, map[string]any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := AnyToVariant(map[string]any{"a": Variant{Value: tc.value}})
+			require.NoError(t, err)
+			decoded, err := ConvertVariantValue(got)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"a": tc.want}, decoded)
+		})
+	}
 }

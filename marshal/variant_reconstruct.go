@@ -132,7 +132,7 @@ func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, ta
 }
 
 func (r *variantReconstructor) reconstructVariantGroup(
-	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte,
+	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata,
 	childTables map[string][]*layout.Table, names variantChildNames,
 ) (any, error) {
 	metadataValues, metadataSet, err := r.reconstructChildValues(pathPrefix, names.meta, rowIdx, tableBgn, tableEnd, nil)
@@ -144,7 +144,10 @@ func (r *variantReconstructor) reconstructVariantGroup(
 		return nil, fmt.Errorf("variant %s value: %w", pathPrefix, err)
 	}
 
-	typedMeta := effectiveMetadataForTyped(metadataValues, metadataSet, metadata)
+	typedMeta, err := metadataForElements(metadataValues, metadata)
+	if err != nil {
+		return nil, fmt.Errorf("variant %s: %w", pathPrefix, err)
+	}
 	typedValueValues, typedValueSet, err := r.reconstructChildValues(pathPrefix, names.typed, rowIdx, tableBgn, tableEnd, typedMeta)
 	if err != nil {
 		return nil, fmt.Errorf("variant %s typed value: %w", pathPrefix, err)
@@ -167,7 +170,7 @@ func (r *variantReconstructor) reconstructVariantGroup(
 		}
 	}
 
-	results, err := buildVariantResults(maxLen, metadataValues, valueValues, typedValueValues, metadata)
+	results, err := buildVariantResults(maxLen, valueValues, typedValueValues, typedMeta)
 	if err != nil {
 		return nil, fmt.Errorf("build variant results: %w", err)
 	}
@@ -175,7 +178,7 @@ func (r *variantReconstructor) reconstructVariantGroup(
 }
 
 // reconstructValue recursively builds a Go value from shredded columns.
-func (r *variantReconstructor) reconstructValue(pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte) (any, error) {
+func (r *variantReconstructor) reconstructValue(pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata) (any, error) {
 	if table, ok := (*r.tableMap)[pathPrefix]; ok {
 		return r.getValueAtRow(table, rowIdx, tableBgn, tableEnd)
 	}

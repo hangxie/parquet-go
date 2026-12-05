@@ -33,157 +33,98 @@ func formatDecimal128(unscaled *big.Int, scale int) string {
 	return result
 }
 
-// decodePrimitiveValue decodes a primitive variant value
-func decodePrimitiveTemporal(data []byte, offset int, primitiveType uint8) (int, any, error) {
+// Primitive payload widths exclude the header. Strings and binary have a length prefix.
+var primitiveLayouts = [...]struct {
+	name  string
+	width int
+}{
+	variantPrimitiveNull:              {"null", 0},
+	variantPrimitiveTrue:              {"true", 0},
+	variantPrimitiveFalse:             {"false", 0},
+	variantPrimitiveInt8:              {"int8", 1},
+	variantPrimitiveInt16:             {"int16", 2},
+	variantPrimitiveInt32:             {"int32", 4},
+	variantPrimitiveInt64:             {"int64", 8},
+	variantPrimitiveDouble:            {"double", 8},
+	variantPrimitiveDecimal4:          {"decimal4", 5},
+	variantPrimitiveDecimal8:          {"decimal8", 9},
+	variantPrimitiveDecimal16:         {"decimal16", 17},
+	variantPrimitiveDate:              {"date", 4},
+	variantPrimitiveTimestampMicro:    {"timestamp", 8},
+	variantPrimitiveTimestampNTZMicro: {"timestamp", 8},
+	variantPrimitiveFloat:             {"float", 4},
+	variantPrimitiveBinary:            {"binary", -1},
+	variantPrimitiveString:            {"string", -1},
+	variantPrimitiveTimeNTZ:           {"time", 8},
+	variantPrimitiveTimestampNano:     {"timestamp", 8},
+	variantPrimitiveTimestampNTZNano:  {"timestamp", 8},
+	variantPrimitiveUUID:              {"UUID", 16},
+}
+
+func primitivePayloadSize(data []byte, primitiveType uint8) (int, error) {
+	if int(primitiveType) >= len(primitiveLayouts) {
+		return 0, fmt.Errorf("unknown variant primitive type: %d", primitiveType)
+	}
+	layout := primitiveLayouts[primitiveType]
+	if layout.width >= 0 {
+		if layout.width > len(data) {
+			return 0, fmt.Errorf("not enough data for %s", layout.name)
+		}
+		return layout.width, nil
+	}
+	if len(data) < 4 {
+		return 0, fmt.Errorf("not enough data for %s length", layout.name)
+	}
+	size := binary.LittleEndian.Uint32(data)
+	if uint64(size) > uint64(len(data)-4) {
+		return 0, fmt.Errorf("%s length exceeds data", layout.name)
+	}
+	return 4 + int(size), nil
+}
+
+// renderPrimitive converts a validated primitive payload to its Go representation.
+func renderPrimitive(data []byte, primitiveType uint8) any {
 	switch primitiveType {
+	case variantPrimitiveTrue, variantPrimitiveFalse:
+		return primitiveType == variantPrimitiveTrue
+	case variantPrimitiveInt8:
+		return int8(data[0])
+	case variantPrimitiveInt16:
+		return int16(binary.LittleEndian.Uint16(data))
+	case variantPrimitiveInt32:
+		return int32(binary.LittleEndian.Uint32(data))
+	case variantPrimitiveInt64:
+		return int64(binary.LittleEndian.Uint64(data))
+	case variantPrimitiveDouble:
+		return math.Float64frombits(binary.LittleEndian.Uint64(data))
+	case variantPrimitiveFloat:
+		return math.Float32frombits(binary.LittleEndian.Uint32(data))
 	case variantPrimitiveDate:
-		if offset+4 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for date")
-		}
-		days := int32(binary.LittleEndian.Uint32(data[offset:]))
-		return 4, ConvertDateLogicalValue(days), nil
-
+		return ConvertDateLogicalValue(int32(binary.LittleEndian.Uint32(data)))
 	case variantPrimitiveTimestampMicro, variantPrimitiveTimestampNTZMicro:
-		if offset+8 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for timestamp")
-		}
-		micros := int64(binary.LittleEndian.Uint64(data[offset:]))
-		return 8, TIMESTAMP_MICROSToISO8601(micros, primitiveType == variantPrimitiveTimestampMicro), nil
-
+		return TIMESTAMP_MICROSToISO8601(int64(binary.LittleEndian.Uint64(data)), primitiveType == variantPrimitiveTimestampMicro)
+	case variantPrimitiveTimestampNano, variantPrimitiveTimestampNTZNano:
+		return TIMESTAMP_NANOSToISO8601(int64(binary.LittleEndian.Uint64(data)), primitiveType == variantPrimitiveTimestampNano)
 	case variantPrimitiveTimeNTZ:
-		if offset+8 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for time")
-		}
-		micros := int64(binary.LittleEndian.Uint64(data[offset:]))
+		micros := int64(binary.LittleEndian.Uint64(data))
 		hours := micros / 3600000000
 		micros %= 3600000000
 		minutes := micros / 60000000
 		micros %= 60000000
-		seconds := micros / 1000000
-		microsFrac := micros % 1000000
-		return 8, fmt.Sprintf("%02d:%02d:%02d.%06d", hours, minutes, seconds, microsFrac), nil
-
-	default: // variantPrimitiveTimestampNano, variantPrimitiveTimestampNTZNano
-		if offset+8 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for timestamp")
-		}
-		nanos := int64(binary.LittleEndian.Uint64(data[offset:]))
-		return 8, TIMESTAMP_NANOSToISO8601(nanos, primitiveType == variantPrimitiveTimestampNano), nil
-	}
-}
-
-func decodePrimitiveVarLen(data []byte, offset int, primitiveType uint8) (int, any, error) {
-	switch primitiveType {
-	case variantPrimitiveString:
-		if offset+4 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for string length")
-		}
-		length := int(binary.LittleEndian.Uint32(data[offset:]))
-		if offset+4+length > len(data) {
-			return 0, nil, fmt.Errorf("string length exceeds data")
-		}
-		return 4 + length, string(data[offset+4 : offset+4+length]), nil
-
-	case variantPrimitiveBinary:
-		if offset+4 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for binary length")
-		}
-		length := int(binary.LittleEndian.Uint32(data[offset:]))
-		if offset+4+length > len(data) {
-			return 0, nil, fmt.Errorf("binary length exceeds data")
-		}
-		return 4 + length, base64.StdEncoding.EncodeToString(data[offset+4 : offset+4+length]), nil
-
+		return fmt.Sprintf("%02d:%02d:%02d.%06d", hours, minutes, micros/1000000, micros%1000000)
 	case variantPrimitiveDecimal4:
-		if offset+5 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for decimal4")
-		}
-		scale := int(data[offset])
-		unscaled := int64(int32(binary.LittleEndian.Uint32(data[offset+1:])))
-		return 5, formatDecimal(unscaled, scale), nil
-
+		return formatDecimal(int64(int32(binary.LittleEndian.Uint32(data[1:]))), int(data[0]))
 	case variantPrimitiveDecimal8:
-		if offset+9 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for decimal8")
-		}
-		scale := int(data[offset])
-		unscaled := int64(binary.LittleEndian.Uint64(data[offset+1:]))
-		return 9, formatDecimal(unscaled, scale), nil
-
+		return formatDecimal(int64(binary.LittleEndian.Uint64(data[1:])), int(data[0]))
 	case variantPrimitiveDecimal16:
-		if offset+17 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for decimal16")
-		}
-		scale := int(data[offset])
-		unscaled := readLittleEndianInt128(data[offset+1 : offset+17])
-		return 17, formatDecimal128(unscaled, scale), nil
-
-	default: // variantPrimitiveUUID
-		if offset+16 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for UUID")
-		}
-		return 16, ConvertUUIDValue(data[offset : offset+16]), nil
-	}
-}
-
-func decodePrimitiveValue(data []byte, offset int, primitiveType uint8) (int, any, error) {
-	switch primitiveType {
-	case variantPrimitiveNull:
-		return 0, nil, nil
-
-	case variantPrimitiveTrue:
-		return 0, true, nil
-
-	case variantPrimitiveFalse:
-		return 0, false, nil
-
-	case variantPrimitiveInt8:
-		if offset >= len(data) {
-			return 0, nil, fmt.Errorf("not enough data for int8")
-		}
-		return 1, int8(data[offset]), nil
-
-	case variantPrimitiveInt16:
-		if offset+2 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for int16")
-		}
-		return 2, int16(binary.LittleEndian.Uint16(data[offset:])), nil
-
-	case variantPrimitiveInt32:
-		if offset+4 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for int32")
-		}
-		return 4, int32(binary.LittleEndian.Uint32(data[offset:])), nil
-
-	case variantPrimitiveInt64:
-		if offset+8 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for int64")
-		}
-		return 8, int64(binary.LittleEndian.Uint64(data[offset:])), nil
-
-	case variantPrimitiveDouble:
-		if offset+8 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for double")
-		}
-		bits := binary.LittleEndian.Uint64(data[offset:])
-		return 8, math.Float64frombits(bits), nil
-
-	case variantPrimitiveFloat:
-		if offset+4 > len(data) {
-			return 0, nil, fmt.Errorf("not enough data for float")
-		}
-		bits := binary.LittleEndian.Uint32(data[offset:])
-		return 4, math.Float32frombits(bits), nil
-
-	case variantPrimitiveDate, variantPrimitiveTimestampMicro, variantPrimitiveTimestampNTZMicro,
-		variantPrimitiveTimeNTZ, variantPrimitiveTimestampNano, variantPrimitiveTimestampNTZNano:
-		return decodePrimitiveTemporal(data, offset, primitiveType)
-
-	case variantPrimitiveString, variantPrimitiveBinary, variantPrimitiveUUID,
-		variantPrimitiveDecimal4, variantPrimitiveDecimal8, variantPrimitiveDecimal16:
-		return decodePrimitiveVarLen(data, offset, primitiveType)
-
-	default:
-		return 0, nil, fmt.Errorf("unknown variant primitive type: %d", primitiveType)
+		return formatDecimal128(readLittleEndianInt128(data[1:]), int(data[0]))
+	case variantPrimitiveUUID:
+		return ConvertUUIDValue(data)
+	case variantPrimitiveString:
+		return string(data[4:])
+	case variantPrimitiveBinary:
+		return base64.StdEncoding.EncodeToString(data[4:])
+	default: // variantPrimitiveNull
+		return nil
 	}
 }

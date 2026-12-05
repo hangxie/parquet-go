@@ -279,7 +279,7 @@ func TestCollectKeys_PointerField(t *testing.T) {
 	}
 	p := &Inner{Value: "world"}
 	keys := make(map[string]struct{})
-	collectKeys(p, keys)
+	require.NoError(t, collectKeys(p, keys))
 	require.Contains(t, keys, "Value")
 }
 
@@ -293,4 +293,39 @@ func TestMergeVariantWithTypedValue_NonObjectBase(t *testing.T) {
 	merged, err := MergeVariantWithTypedValue(valueBytes, typedValue, metadata)
 	require.NoError(t, err)
 	require.NotNil(t, merged)
+}
+
+func TestMergeVariantWithInheritedMetadata(t *testing.T) {
+	metadata := EncodeVariantMetadata([]string{"a", "b"})
+	obj := EncodeVariantObject([]int{1}, [][]byte{EncodeVariantString("x")})
+	for _, inherited := range [][]byte{nil, {}} {
+		data, err := MergeVariantWithTypedValue(nil, map[string]any{"a": Variant{inherited, obj}}, metadata)
+		require.NoError(t, err)
+		value, err := ConvertVariantValue(Variant{metadata, data})
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"a": map[string]any{"b": "x"}}, value)
+	}
+}
+
+func TestCollectKeysEmbeddedContainers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   Variant
+		wantErr string
+	}{
+		{"array with unresolved field ID", Variant{nil, EncodeVariantArray([][]byte{EncodeVariantObject([]int{3}, [][]byte{EncodeVariantNull()})})}, "field ID 3 exceeds dictionary size 0"},
+		{"malformed array", Variant{nil, []byte{3}}, "num_elements"},
+		{"array without metadata", Variant{nil, EncodeVariantArray(nil)}, ""},
+		{"array with explicit empty dictionary", Variant{EncodeVariantMetadata(nil), EncodeVariantArray(nil)}, ""},
+		{"scalar without metadata", Variant{nil, EncodeVariantString("ok")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := collectKeys(tc.value, map[string]struct{}{})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

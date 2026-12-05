@@ -46,6 +46,10 @@ type Variant struct {
 	Value    []byte
 }
 
+func (v Variant) isContainer() bool {
+	return len(v.Value) > 0 && v.Value[0]&3 >= variantBasicTypeObject
+}
+
 // Variant basic types (2-bit values in value_metadata)
 // Defined in: https://github.com/apache/parquet-format/blob/master/VariantEncoding.md
 const (
