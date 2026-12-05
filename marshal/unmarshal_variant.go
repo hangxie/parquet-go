@@ -3,7 +3,7 @@ package marshal
 import (
 	"fmt"
 	"reflect"
-	"slices"
+	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/types"
@@ -11,19 +11,27 @@ import (
 
 func processVariantReconstruction(variantReconstructors map[string]*variantReconstructor, root reflect.Value, prefixPath string, tableBgn, tableEnd map[string]int, sliceRecords map[any]*SliceRecord) error {
 	for variantPath, reconstructor := range variantReconstructors {
-		levels := variantRowDefinitionLevels(reconstructor, tableBgn, tableEnd)
-		expandRootForVariants(root, len(levels), sliceRecords)
+		levels := variantDefinitionLevels(reconstructor, tableBgn, tableEnd)
+		if len(levels) == 0 {
+			continue
+		}
 		path := common.StrToPath(variantPath)
-		ancestors, err := buildTableContext(path[:len(path)-1], reconstructor.SchemaHandler)
+		ctx, err := buildTableContext(path, reconstructor.SchemaHandler)
 		if err != nil {
 			return err
 		}
+		last := len(path) - 1
+		if ctx.repetitionLevels[last] > 0 {
+			external := reconstructor.SchemaHandler.InPathToExPath[variantPath]
+			return fmt.Errorf("cannot reconstruct repeated VARIANT at %s", strings.Join(common.StrToPath(external), "."))
+		}
+		expandRootForVariants(root, len(levels), sliceRecords)
 		prefixIndex := common.PathStrIndex(prefixPath)
 
 		for rowIdx, dl := range levels {
 			// Navigate only as far as the first absent group so its parent can still be present.
 			end := len(path)
-			for i, level := range ancestors.definitionLevels {
+			for i, level := range ctx.definitionLevels[:last] {
 				if dl < level {
 					end = i + 1
 					break
@@ -47,7 +55,7 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 	return nil
 }
 
-func variantRowDefinitionLevels(reconstructor *variantReconstructor, tableBgn, tableEnd map[string]int) []int32 {
+func variantDefinitionLevels(reconstructor *variantReconstructor, tableBgn, tableEnd map[string]int) []int32 {
 	if reconstructor.MetadataTable == nil {
 		return nil
 	}
@@ -56,17 +64,7 @@ func variantRowDefinitionLevels(reconstructor *variantReconstructor, tableBgn, t
 	if metaBgn < 0 || metaEnd <= metaBgn {
 		return nil
 	}
-	table := reconstructor.MetadataTable
-	if !slices.ContainsFunc(table.RepetitionLevels[metaBgn:metaEnd], func(rl int32) bool { return rl != 0 }) {
-		return table.DefinitionLevels[metaBgn:metaEnd]
-	}
-	levels := make([]int32, 0, metaEnd-metaBgn)
-	for i := metaBgn; i < metaEnd; i++ {
-		if table.RepetitionLevels[i] == 0 {
-			levels = append(levels, table.DefinitionLevels[i])
-		}
-	}
-	return levels
+	return reconstructor.MetadataTable.DefinitionLevels[metaBgn:metaEnd]
 }
 
 func expandRootForVariants(root reflect.Value, numRows int, sliceRecords map[any]*SliceRecord) {
