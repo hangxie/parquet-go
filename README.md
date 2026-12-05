@@ -405,6 +405,8 @@ Type aliases are supported, for example `type MyString string`, when the base ty
 
 ### Reading Values
 
+Full and partial reads preserve a nil pointer for an absent optional group containing a VARIANT. A present group still has a non-nil pointer when its VARIANT is null.
+
 Local-file readers share one file handle across column readers, allowing wide files to be read without a file descriptor per column. See [source reader lifetimes](source/README.md#reader-lifetimes) for ownership and backend differences. Swift readers use a bounded pool of independent streams; see [Swift stream limits](#swift-stream-limits) for configuration and throughput trade-offs.
 
 `types.ConvertValue` renders a column value for output, taking the schema element and the same options the write path does:
@@ -786,8 +788,6 @@ A partial read returns one entry per file row and represents an absent optional 
 The selected field cannot sit below a repeated field, such as `l.list.element.x` in a LIST of groups, because one entry per row cannot hold that field's values. Such a read returns an error before it allocates results or consumes any rows. Read the repeated field (`l.list`) or one of its ancestors (`l`) instead.
 
 `ReadPartialByNumber` infers the result type from the selected field. When reading a required INT32 inside an optional group, both an absent group and a present zero yield `int32(0)`. To distinguish them, pass a sized `[]*int32` to `ReadPartialWithContext`. The corresponding entries will be nil and a pointer to zero.
-
-Known limitation: an absent optional group containing a VARIANT can decode as a non-nil pointer in both full and partial reads (see [#666](https://github.com/hangxie/parquet-go/issues/666)).
 
 ### Converting Partial Reads to JSON
 

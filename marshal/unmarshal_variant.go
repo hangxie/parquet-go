@@ -3,6 +3,7 @@ package marshal
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/types"
@@ -10,15 +11,35 @@ import (
 
 func processVariantReconstruction(variantReconstructors map[string]*variantReconstructor, root reflect.Value, prefixPath string, tableBgn, tableEnd map[string]int, sliceRecords map[any]*SliceRecord) error {
 	for variantPath, reconstructor := range variantReconstructors {
-		numRows := countVariantRows(reconstructor, tableBgn, tableEnd)
-		expandRootForVariants(root, numRows, sliceRecords)
+		levels := variantRowDefinitionLevels(reconstructor, tableBgn, tableEnd)
+		expandRootForVariants(root, len(levels), sliceRecords)
+		path := common.StrToPath(variantPath)
+		ancestors, err := buildTableContext(path[:len(path)-1], reconstructor.SchemaHandler)
+		if err != nil {
+			return err
+		}
+		prefixIndex := common.PathStrIndex(prefixPath)
 
-		for rowIdx := range numRows {
+		for rowIdx, dl := range levels {
+			// Navigate only as far as the first absent group so its parent can still be present.
+			end := len(path)
+			for i, level := range ancestors.definitionLevels {
+				if dl < level {
+					end = i + 1
+					break
+				}
+			}
+			if end < len(path) {
+				if _, err := navigateToVariantTarget(root, path[:end], prefixIndex, types.Variant{}, rowIdx, sliceRecords); err != nil {
+					return err
+				}
+				continue
+			}
 			variant, err := reconstructor.Reconstruct(rowIdx, tableBgn, tableEnd)
 			if err != nil {
 				return fmt.Errorf("reconstruct variant at %s row %d: %w", variantPath, rowIdx, err)
 			}
-			if err := setVariantValue(root, variantPath, prefixPath, variant, rowIdx, sliceRecords); err != nil {
+			if err := setVariantValue(root, path, prefixIndex, variant, rowIdx, sliceRecords); err != nil {
 				return fmt.Errorf("set variant at %s row %d: %w", variantPath, rowIdx, err)
 			}
 		}
@@ -26,22 +47,26 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 	return nil
 }
 
-func countVariantRows(reconstructor *variantReconstructor, tableBgn, tableEnd map[string]int) int {
+func variantRowDefinitionLevels(reconstructor *variantReconstructor, tableBgn, tableEnd map[string]int) []int32 {
 	if reconstructor.MetadataTable == nil {
-		return 0
+		return nil
 	}
 	metaPath := common.PathToStr(reconstructor.MetadataTable.Path)
 	metaBgn, metaEnd := tableBgn[metaPath], tableEnd[metaPath]
 	if metaBgn < 0 || metaEnd <= metaBgn {
-		return 0
+		return nil
 	}
-	numRows := 0
+	table := reconstructor.MetadataTable
+	if !slices.ContainsFunc(table.RepetitionLevels[metaBgn:metaEnd], func(rl int32) bool { return rl != 0 }) {
+		return table.DefinitionLevels[metaBgn:metaEnd]
+	}
+	levels := make([]int32, 0, metaEnd-metaBgn)
 	for i := metaBgn; i < metaEnd; i++ {
-		if reconstructor.MetadataTable.RepetitionLevels[i] == 0 {
-			numRows++
+		if table.RepetitionLevels[i] == 0 {
+			levels = append(levels, table.DefinitionLevels[i])
 		}
 	}
-	return numRows
+	return levels
 }
 
 func expandRootForVariants(root reflect.Value, numRows int, sliceRecords map[any]*SliceRecord) {
@@ -169,13 +194,10 @@ func navigateToVariantTarget(root reflect.Value, path []string, prefixIndex int,
 }
 
 // setVariantValue navigates the struct path and sets a variant value at the specified location.
-func setVariantValue(root reflect.Value, variantPath, prefixPath string, variant types.Variant, rowIdx int, sliceRecords map[any]*SliceRecord) error {
-	path := common.StrToPath(variantPath)
-	prefixIndex := common.PathStrIndex(prefixPath)
-
+func setVariantValue(root reflect.Value, path []string, prefixIndex int, variant types.Variant, rowIdx int, sliceRecords map[any]*SliceRecord) error {
 	po, err := navigateToVariantTarget(root, path, prefixIndex, variant, rowIdx, sliceRecords)
 	if err != nil {
-		return fmt.Errorf("navigate variant target %s: %w", variantPath, err)
+		return fmt.Errorf("navigate variant target %v: %w", path, err)
 	}
 
 	return assignVariantToTarget(po, variant)
