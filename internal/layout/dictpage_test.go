@@ -102,17 +102,69 @@ func TestScanDictPageValues_RequiredNil(t *testing.T) {
 	require.Contains(t, err.Error(), "nil value encountered for REQUIRED field")
 }
 
-func TestLookupOrInsert_ExistingValue(t *testing.T) {
-	dictRec := NewDictRec(parquet.Type_INT32)
-	idx1 := dictRec.lookupOrInsert(int32(42))
-	idx2 := dictRec.lookupOrInsert(int32(42)) // already present
-	require.Equal(t, idx1, idx2)
-	require.Len(t, dictRec.DictSlice, 1)
+func TestFloatDictionaryLookupAllocations(t *testing.T) {
+	for _, tc := range []struct {
+		typ   parquet.Type
+		value any
+	}{
+		{parquet.Type_FLOAT, float32(1.5)},
+		{parquet.Type_DOUBLE, 1.5},
+	} {
+		t.Run(tc.typ.String(), func(t *testing.T) {
+			dict := NewDictRec(tc.typ)
+			_, ok, err := dict.tryLookupOrInsert(tc.value)
+			require.NoError(t, err)
+			require.True(t, ok)
+			allocs := testing.AllocsPerRun(100, func() {
+				_, _, _ = dict.tryLookupOrInsert(tc.value)
+			})
+			require.Zero(t, allocs)
+		})
+	}
+}
 
-	idx3, ok, err := dictRec.tryLookupOrInsert(int32(42))
+func TestFloatDictionaryRollback(t *testing.T) {
+	for _, tc := range []struct {
+		typ                               parquet.Type
+		zero, negativeZero, nan, otherNaN any
+	}{
+		{parquet.Type_FLOAT, float32(0), float32(math.Copysign(0, -1)), math.Float32frombits(0x7fc00001), math.Float32frombits(0x7fc00002)},
+		{parquet.Type_DOUBLE, 0.0, math.Copysign(0, -1), math.Float64frombits(0x7ff8000000000001), math.Float64frombits(0x7ff8000000000002)},
+	} {
+		t.Run(tc.typ.String(), func(t *testing.T) {
+			dict := NewDictRec(tc.typ)
+			insert := func(value any, want int32) {
+				t.Helper()
+				index, ok, err := dict.tryLookupOrInsert(value)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.Equal(t, want, index)
+			}
+			insert(tc.zero, 0)
+			size := dict.size
+			insert(tc.negativeZero, 1)
+			insert(tc.nan, 2)
+			insert(tc.nan, 2)
+			insert(tc.otherNaN, 3)
+			dict.rollback(1, size)
+			require.Len(t, dict.DictMap, 1)
+			insert(tc.zero, 0)
+			insert(tc.nan, 1)
+			insert(tc.negativeZero, 2)
+		})
+	}
+}
+
+func TestTryLookupOrInsert_ExistingValue(t *testing.T) {
+	dictRec := NewDictRec(parquet.Type_INT32)
+	idx1, ok, err := dictRec.tryLookupOrInsert(int32(42))
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, idx1, idx3)
+	idx2, ok, err := dictRec.tryLookupOrInsert(int32(42))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, idx1, idx2)
+	require.Len(t, dictRec.DictSlice, 1)
 
 	_, ok, err = NewDictRec(parquet.Type_INT32).tryLookupOrInsert("wrong type")
 	require.Error(t, err)

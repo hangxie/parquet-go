@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/compress"
@@ -153,19 +154,24 @@ func scanDictPageValues(table *Table, dictRec *DictRecType, startIdx int, pageSi
 	return r, nil
 }
 
-// lookupOrInsert returns the dictionary index for the given value, inserting it if not already present.
-func (d *DictRecType) lookupOrInsert(val any) int32 {
-	if idx, ok := d.DictMap[val]; ok {
-		return idx
+// dictionaryKey reuses the original key unless float equality would lose a zero sign or miss a NaN.
+func dictionaryKey(value any) any {
+	switch v := value.(type) {
+	case float32:
+		if math.IsNaN(float64(v)) || (v == 0 && math.Signbit(float64(v))) {
+			return math.Float32bits(v)
+		}
+	case float64:
+		if math.IsNaN(v) || (v == 0 && math.Signbit(v)) {
+			return math.Float64bits(v)
+		}
 	}
-	d.DictSlice = append(d.DictSlice, val)
-	idx := int32(len(d.DictSlice) - 1)
-	d.DictMap[val] = idx
-	return idx
+	return value
 }
 
 func (d *DictRecType) tryLookupOrInsert(val any) (int32, bool, error) {
-	if idx, ok := d.DictMap[val]; ok {
+	key := dictionaryKey(val)
+	if idx, ok := d.DictMap[key]; ok {
 		return idx, true, nil
 	}
 	encoded, err := encoding.WritePlain([]any{val}, d.Type)
@@ -176,14 +182,16 @@ func (d *DictRecType) tryLookupOrInsert(val any) (int32, bool, error) {
 		d.full = true
 		return 0, false, nil
 	}
-	idx := d.lookupOrInsert(val)
+	idx := int32(len(d.DictSlice))
+	d.DictSlice = append(d.DictSlice, val)
+	d.DictMap[key] = idx
 	d.size += int64(len(encoded))
 	return idx, true, nil
 }
 
 func (d *DictRecType) rollback(length int, size int64) {
 	for _, value := range d.DictSlice[length:] {
-		delete(d.DictMap, value)
+		delete(d.DictMap, dictionaryKey(value))
 	}
 	d.DictSlice = d.DictSlice[:length]
 	d.size = size

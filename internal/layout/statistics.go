@@ -236,8 +236,8 @@ func dictionaryDistinctCount(pages []*Page, pT *parquet.Type, cT *parquet.Conver
 			return nil
 		}
 	}
-	if pT != nil && (*pT == parquet.Type_FLOAT || *pT == parquet.Type_DOUBLE) && !nanFreeFloatDictionary(pages[0]) {
-		return nil
+	if pT != nil && (*pT == parquet.Type_FLOAT || *pT == parquet.Type_DOUBLE) {
+		return floatDictionaryDistinctCount(pages[0])
 	}
 	if !dictKeyEqualsLogicalValue(pT, cT, logT) {
 		return nil
@@ -267,24 +267,33 @@ func dictKeyEqualsLogicalValue(pT *parquet.Type, cT *parquet.ConvertedType, logT
 	}
 }
 
-// nanFreeFloatDictionary reports whether a FLOAT/DOUBLE dictionary page is known to hold no NaN.
-func nanFreeFloatDictionary(dictPage *Page) bool {
-	// Dedup goes through Go map equality, which never matches NaN, so each NaN takes an entry of its
-	// own; a page carrying no values cannot be checked.
+// floatDictionaryDistinctCount counts signed zeros once and omits the statistic for NaN.
+func floatDictionaryDistinctCount(dictPage *Page) *int64 {
 	if dictPage.DataTable == nil {
-		return false
+		return nil
 	}
+	var count int64
+	seenZero := false
 	for _, value := range dictPage.DataTable.Values {
-		switch typed := value.(type) {
+		var number float64
+		switch v := value.(type) {
 		case float32:
-			if math.IsNaN(float64(typed)) {
-				return false
-			}
+			number = float64(v)
 		case float64:
-			if math.IsNaN(typed) {
-				return false
-			}
+			number = v
+		default:
+			return nil
 		}
+		if math.IsNaN(number) {
+			return nil
+		}
+		if number == 0 {
+			if seenZero {
+				continue
+			}
+			seenZero = true
+		}
+		count++
 	}
-	return true
+	return &count
 }
