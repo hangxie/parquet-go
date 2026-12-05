@@ -433,6 +433,8 @@ func TestDecimalConvertedTypePrecisionUnchecked(t *testing.T) {
 func TestDecimalExactRead(t *testing.T) {
 	type namedString string
 	type namedBytes []byte
+	type namedInt32 int32
+	type namedInt64 int64
 	tests := []struct {
 		name      string
 		val       any
@@ -441,6 +443,22 @@ func TestDecimalExactRead(t *testing.T) {
 		scale     int
 		expected  any
 	}{
+		{
+			name:      "int32_named",
+			val:       namedInt32(256),
+			pT:        parquet.TypePtr(parquet.Type_INT32),
+			precision: 9,
+			scale:     2,
+			expected:  json.Number("2.56"),
+		},
+		{
+			name:      "int64_named",
+			val:       namedInt64(-256),
+			pT:        parquet.TypePtr(parquet.Type_INT64),
+			precision: 18,
+			scale:     2,
+			expected:  json.Number("-2.56"),
+		},
 		{
 			name:      "byte_array_named_string",
 			val:       namedString("\x01\x00"),
@@ -556,6 +574,8 @@ func TestDecimalUnsupportedValue(t *testing.T) {
 	// a value whose Go type does not back the physical type passes through untouched
 	pT := parquet.TypePtr(parquet.Type_BYTE_ARRAY)
 	require.Equal(t, float32(123.45), ConvertDecimalValue(float32(123.45), pT, 10, 2))
+	type namedInt64 int64
+	require.Equal(t, namedInt64(256), ConvertDecimalValue(namedInt64(256), parquet.TypePtr(parquet.Type_INT32), 9, 2))
 }
 
 func TestDecimalRoundTrip(t *testing.T) {

@@ -1691,6 +1691,73 @@ func testDecimalFields[T ~string | ~[]byte](t *testing.T) {
 	}
 }
 
+func TestConvertToJSONFriendlyNamedIntegers(t *testing.T) {
+	type cents int32
+	type ticks int64
+	type row struct {
+		Price cents `parquet:"name=price, type=INT32, convertedtype=DECIMAL, precision=9, scale=2"`
+		Total ticks `parquet:"name=total, type=INT64, convertedtype=DECIMAL, precision=18, scale=2"`
+		Day   cents `parquet:"name=day, type=INT32, convertedtype=DATE"`
+		Clock cents `parquet:"name=clock, type=INT32, convertedtype=TIME_MILLIS"`
+		Stamp ticks `parquet:"name=stamp, type=INT64, convertedtype=TIMESTAMP_MICROS, isadjustedtoutc=true"`
+		Small cents `parquet:"name=small, type=INT32, convertedtype=UINT_8"`
+		Big   ticks `parquet:"name=big, type=INT64, convertedtype=UINT_64"`
+	}
+	// The legacy DATE annotation passes the day count through; the logical one renders the date.
+	days := map[string]any{"logical": "2024-01-01", "converted": cents(19723)}
+	for _, annotation := range []string{"logical", "converted"} {
+		t.Run(annotation, func(t *testing.T) {
+			sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+			require.NoError(t, err)
+			// Struct tags populate both annotations. Keep only the one under test.
+			for _, leaf := range sh.SchemaElements[1:] {
+				if annotation == "logical" {
+					leaf.ConvertedType = nil
+				} else {
+					leaf.LogicalType = nil
+				}
+			}
+			input := row{Price: 256, Total: -256, Day: 19723, Clock: 3723004, Stamp: 1700000000123456, Small: 255, Big: -1}
+			got, err := ConvertToJSONFriendly(input, sh)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{
+				"Price": json.Number("2.56"),
+				"Total": json.Number("-2.56"),
+				"Day":   days[annotation],
+				"Clock": "01:02:03.004",
+				"Stamp": "2023-11-14T22:13:20.123456Z",
+				"Small": uint8(255),
+				"Big":   uint64(18446744073709551615),
+			}, got)
+
+			input.Small = 256
+			_, err = ConvertToJSONFriendly(input, sh)
+			require.ErrorIs(t, err, types.ErrUnrenderable)
+		})
+	}
+}
+
+// statusCode marshals itself wherever a column passes it through unconverted.
+type statusCode int32
+
+func (s statusCode) MarshalText() ([]byte, error) { return fmt.Appendf(nil, "S%d", int32(s)), nil }
+
+func TestConvertToJSONFriendlyKeepsIntegerMarshalers(t *testing.T) {
+	type row struct {
+		Plain  statusCode `parquet:"name=plain, type=INT32"`
+		Signed statusCode `parquet:"name=signed, type=INT32, convertedtype=INT_32"`
+		Price  statusCode `parquet:"name=price, type=INT32, convertedtype=DECIMAL, precision=9, scale=2"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	got, err := ConvertToJSONFriendly(row{Plain: 3, Signed: 3, Price: 256}, sh)
+	require.NoError(t, err)
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	// A column that converts the value renders it by its annotation instead.
+	require.JSONEq(t, `{"Plain":"S3","Signed":"S3","Price":2.56}`, string(encoded))
+}
+
 func TestConvertToJSONFriendlyStructMapKeys(t *testing.T) {
 	type key struct {
 		A string `json:"a"`

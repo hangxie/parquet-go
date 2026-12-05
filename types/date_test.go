@@ -26,6 +26,13 @@ func TestConvertDateLogicalValue_Int32Negative(t *testing.T) {
 	require.Equal(t, "1969-12-31", result)
 }
 
+func TestConvertDateLogicalValue_NamedInt32(t *testing.T) {
+	type days int32
+	require.Equal(t, "2024-01-01", ConvertDateLogicalValue(days(19723)))
+	type wideDays int64
+	require.Equal(t, wideDays(19723), ConvertDateLogicalValue(wideDays(19723)))
+}
+
 func TestConvertDateLogicalValue_NonInt32(t *testing.T) {
 	result := ConvertDateLogicalValue(int64(365))
 	require.Equal(t, int64(365), result)

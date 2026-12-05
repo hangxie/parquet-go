@@ -18,6 +18,8 @@ func TestConvertIntegerLogicalValue(t *testing.T) {
 		it.IsSigned = signed
 		return it
 	}
+	type namedInt32 int32
+	type namedInt64 int64
 
 	tests := []struct {
 		name string
@@ -42,6 +44,13 @@ func TestConvertIntegerLogicalValue(t *testing.T) {
 		{"int32_unsigned_default_width", int32(5), pT32, mkInt(24, false), uint32(5)},
 		{"int32_signed_no_bitwidth", int32(12345), pT32, &parquet.IntType{IsSigned: true}, int32(12345)},
 		{"int32_unsigned_no_bitwidth", int32(-1), pT32, &parquet.IntType{IsSigned: false}, uint32(4294967295)},
+		{"named_int8_from_int32", namedInt32(-5), pT32, mkInt(8, true), int8(-5)},
+		{"named_uint16_from_int32", namedInt32(50000), pT32, mkInt(16, false), uint16(50000)},
+		{"named_int32_from_int32", namedInt32(-100000), pT32, mkInt(32, true), namedInt32(-100000)},
+		{"named_uint32_from_int32", namedInt32(-1), pT32, mkInt(32, false), uint32(4294967295)},
+		{"named_int64_signed_64", namedInt64(-7), pT64, mkInt(64, true), namedInt64(-7)},
+		{"named_int64_signed_32", namedInt64(-8), pT64, mkInt(32, true), int32(-8)},
+		{"named_int64_unsigned_64", namedInt64(-1), pT64, mkInt(64, false), uint64(18446744073709551615)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

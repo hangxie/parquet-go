@@ -946,3 +946,151 @@ func TestValueBytes(t *testing.T) {
 		})
 	}
 }
+
+// TestValueInteger covers the representations an INT32 or INT64 column accepts.
+func TestValueInteger(t *testing.T) {
+	type namedInt32 int32
+	type namedInt64 int64
+
+	testCases := []struct {
+		name   string
+		value  any
+		want32 int32
+		ok32   bool
+		want64 int64
+		ok64   bool
+	}{
+		{name: "int32", value: int32(-7), want32: -7, ok32: true},
+		{name: "named int32", value: namedInt32(-7), want32: -7, ok32: true},
+		{name: "int64", value: int64(-7), want64: -7, ok64: true},
+		{name: "named int64", value: namedInt64(-7), want64: -7, ok64: true},
+		{name: "a narrower integer is neither", value: int16(-7)},
+		{name: "a string is neither", value: "7"},
+		{name: "nil is neither", value: nil},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got32, ok := valueInt32(tc.value)
+			require.Equal(t, tc.ok32, ok)
+			require.Equal(t, tc.want32, got32)
+			got64, ok := valueInt64(tc.value)
+			require.Equal(t, tc.ok64, ok)
+			require.Equal(t, tc.want64, got64)
+		})
+	}
+}
+
+// TestConvertValueNamedIntegers pins that named int32 and int64 values convert as built-ins and keep their type on pass-through.
+func TestConvertValueNamedIntegers(t *testing.T) {
+	type cents int32
+	type ticks int64
+	ct := parquet.ConvertedTypePtr
+	integer := createIntegerLogicalType
+	timeOf := func(unit *parquet.TimeUnit) *parquet.LogicalType {
+		return &parquet.LogicalType{TIME: &parquet.TimeType{Unit: unit}}
+	}
+	timestampOf := func(unit *parquet.TimeUnit) *parquet.LogicalType {
+		return &parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: true, Unit: unit}}
+	}
+	millis := &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}
+	micros := &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}
+	nanos := &parquet.TimeUnit{NANOS: parquet.NewNanoSeconds()}
+	decimal := &parquet.LogicalType{DECIMAL: &parquet.DecimalType{Precision: 9, Scale: 2}}
+	decimalSE := func(pT parquet.Type, cT *parquet.ConvertedType, lT *parquet.LogicalType) *parquet.SchemaElement {
+		se := readSE(pT, cT, lT, 0)
+		se.Precision, se.Scale = common.ToPtr(int32(9)), common.ToPtr(int32(2))
+		return se
+	}
+
+	int32Columns := []struct {
+		name string
+		se   *parquet.SchemaElement
+		vals []int32
+	}{
+		{"unannotated", readSE(parquet.Type_INT32, nil, nil, 0), []int32{256}},
+		{"converted DECIMAL", decimalSE(parquet.Type_INT32, ct(parquet.ConvertedType_DECIMAL), nil), []int32{256, -256}},
+		{"logical DECIMAL", decimalSE(parquet.Type_INT32, nil, decimal), []int32{256, -256}},
+		{"converted DATE", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_DATE), nil, 0), []int32{19723}},
+		{"logical DATE", readSE(parquet.Type_INT32, nil, &parquet.LogicalType{DATE: parquet.NewDateType()}, 0), []int32{19723}},
+		{"converted TIME_MILLIS", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_TIME_MILLIS), nil, 0), []int32{3723004}},
+		{"logical TIME(MILLIS)", readSE(parquet.Type_INT32, nil, timeOf(millis), 0), []int32{3723004}},
+		{"converted INT_8", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_INT_8), nil, 0), []int32{-128, 128}},
+		{"converted INT_16", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_INT_16), nil, 0), []int32{-32768, 32768}},
+		{"converted INT_32", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_INT_32), nil, 0), []int32{-1}},
+		{"converted UINT_8", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_UINT_8), nil, 0), []int32{255, 256}},
+		{"converted UINT_16", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_UINT_16), nil, 0), []int32{65535, -1}},
+		{"converted UINT_32", readSE(parquet.Type_INT32, ct(parquet.ConvertedType_UINT_32), nil, 0), []int32{-1}},
+		{"logical INTEGER(8, true)", readSE(parquet.Type_INT32, nil, integer(8, true), 0), []int32{-128, 128}},
+		{"logical INTEGER(16, false)", readSE(parquet.Type_INT32, nil, integer(16, false), 0), []int32{65535, 65536}},
+		{"logical INTEGER(32, true)", readSE(parquet.Type_INT32, nil, integer(32, true), 0), []int32{-1}},
+		{"logical INTEGER(32, false)", readSE(parquet.Type_INT32, nil, integer(32, false), 0), []int32{-1}},
+	}
+	int64Columns := []struct {
+		name string
+		se   *parquet.SchemaElement
+		vals []int64
+	}{
+		{"unannotated", readSE(parquet.Type_INT64, nil, nil, 0), []int64{256}},
+		{"converted DECIMAL", decimalSE(parquet.Type_INT64, ct(parquet.ConvertedType_DECIMAL), nil), []int64{256, -256}},
+		{"logical DECIMAL", decimalSE(parquet.Type_INT64, nil, decimal), []int64{256, -256}},
+		{"converted TIME_MICROS", readSE(parquet.Type_INT64, ct(parquet.ConvertedType_TIME_MICROS), nil, 0), []int64{3723004005}},
+		{"logical TIME(MICROS)", readSE(parquet.Type_INT64, nil, timeOf(micros), 0), []int64{3723004005}},
+		{"logical TIME(NANOS)", readSE(parquet.Type_INT64, nil, timeOf(nanos), 0), []int64{3723004005006}},
+		{"converted TIMESTAMP_MILLIS", readSE(parquet.Type_INT64, ct(parquet.ConvertedType_TIMESTAMP_MILLIS), nil, 0), []int64{1700000000123}},
+		{"converted TIMESTAMP_MICROS", readSE(parquet.Type_INT64, ct(parquet.ConvertedType_TIMESTAMP_MICROS), nil, 0), []int64{1700000000123456}},
+		{"logical TIMESTAMP(MILLIS)", readSE(parquet.Type_INT64, nil, timestampOf(millis), 0), []int64{1700000000123}},
+		{"logical TIMESTAMP(MICROS)", readSE(parquet.Type_INT64, nil, timestampOf(micros), 0), []int64{1700000000123456}},
+		{"logical TIMESTAMP(NANOS)", readSE(parquet.Type_INT64, nil, timestampOf(nanos), 0), []int64{1700000000123456789}},
+		{"converted INT_64", readSE(parquet.Type_INT64, ct(parquet.ConvertedType_INT_64), nil, 0), []int64{-1}},
+		{"converted UINT_64", readSE(parquet.Type_INT64, ct(parquet.ConvertedType_UINT_64), nil, 0), []int64{-1}},
+		{"logical INTEGER(64, true)", readSE(parquet.Type_INT64, nil, integer(64, true), 0), []int64{-1}},
+		{"logical INTEGER(64, false)", readSE(parquet.Type_INT64, nil, integer(64, false), 0), []int64{-1}},
+	}
+
+	// == compares types too, so only a pass-through equals the built-in input, and then the named value must come back.
+	expected := func(want, builtin, named any) any {
+		if want == builtin {
+			return named
+		}
+		return want
+	}
+	// The named value must render, and fail, as the built-in one does.
+	sameAsBuiltin := func(t *testing.T, builtin, named any, se *parquet.SchemaElement) {
+		t.Helper()
+		for _, mode := range []ValueMode{ValueModeInterpreted, ValueModeRaw} {
+			want, wantErr := ConvertValue(builtin, se, WithValueMode(mode))
+			got, err := ConvertValue(named, se, WithValueMode(mode))
+			require.Equal(t, expected(want, builtin, named), got, "%v in %s mode", builtin, mode)
+			if wantErr == nil {
+				require.NoError(t, err, "%v in %s mode", builtin, mode)
+			} else {
+				require.EqualError(t, err, wantErr.Error(), "%v in %s mode", builtin, mode)
+			}
+		}
+		//nolint:staticcheck // the deprecated wrapper shares the interpreted rendering
+		want := ConvertToJSONType(builtin, se)
+		//nolint:staticcheck // the deprecated wrapper shares the interpreted rendering
+		require.Equal(t, expected(want, builtin, named), ConvertToJSONType(named, se))
+	}
+
+	for _, tc := range int32Columns {
+		t.Run("INT32/"+tc.name, func(t *testing.T) {
+			for _, v := range tc.vals {
+				sameAsBuiltin(t, v, cents(v), tc.se)
+			}
+		})
+	}
+	for _, tc := range int64Columns {
+		t.Run("INT64/"+tc.name, func(t *testing.T) {
+			for _, v := range tc.vals {
+				sameAsBuiltin(t, v, ticks(v), tc.se)
+			}
+		})
+	}
+
+	t.Run("issue example", func(t *testing.T) {
+		got, err := ConvertValue(cents(256), decimalSE(parquet.Type_INT32, ct(parquet.ConvertedType_DECIMAL), nil))
+		require.NoError(t, err)
+		require.Equal(t, json.Number("2.56"), got)
+	})
+}
