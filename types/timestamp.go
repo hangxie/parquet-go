@@ -78,11 +78,11 @@ func ConvertTimestampValue(val any, convertedType parquet.ConvertedType) any {
 
 	switch convertedType {
 	case parquet.ConvertedType_TIMESTAMP_MILLIS:
-		if v, ok := val.(int64); ok {
+		if v, ok := valueInt64(val); ok {
 			return TIMESTAMP_MILLISToISO8601(v, true)
 		}
 	case parquet.ConvertedType_TIMESTAMP_MICROS:
-		if v, ok := val.(int64); ok {
+		if v, ok := valueInt64(val); ok {
 			return TIMESTAMP_MICROSToISO8601(v, true)
 		}
 	}
@@ -95,7 +95,7 @@ func convertTimestampLogicalValue(val any, timestamp *parquet.TimestampType) any
 		return nil
 	}
 
-	v, ok := val.(int64)
+	v, ok := valueInt64(val)
 	if !ok {
 		return val
 	}

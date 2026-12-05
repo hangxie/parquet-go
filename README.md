@@ -437,6 +437,17 @@ Text columns render as text. `STRING`, `ENUM` and `JSON`, under either spelling 
 
 Raw mode already normalized these, so the change is to the interpreted path, and `types.ConvertToJSONType` shares it. No read path in this module produces such a value, since `BYTE_ARRAY` decodes to `string`; it arises from handing bytes to the converter directly, as `marshal.ConvertToJSONFriendly` does for a `[]byte` struct field.
 
+A value whose Go type is defined from `int32` or `int64`, such as `type cents int32`, converts as the built-in integer would. This applies to `marshal.ConvertToJSONFriendly`, both modes of `types.ConvertValue`, and the exported converters such as `types.ConvertDecimalValue`.
+
+| Column | Named value comes back as |
+| --- | --- |
+| `DECIMAL`, `DATE`, `TIME`, `TIMESTAMP`, narrow or unsigned integer | The converted rendering, such as `json.Number("2.56")` |
+| Unannotated, legacy `DATE` with no logical type, `INT_32`, `INT_64`, signed 32- or 64-bit `INTEGER` | The value itself, so its `MarshalJSON` or `MarshalText` still applies |
+
+Raw mode returns the value itself for every integer column, and reports one outside a narrow annotation's range.
+
+Up to v3.15.0 such a value always came back as itself. A `DECIMAL(9,2)` field of type `cents` holding 256 rendered as `256` rather than `2.56`, and the range check for narrow integer annotations skipped it. A converting column now renders by its annotation, so a marshaler on the type no longer applies there.
+
 A call the column cannot answer is reported separately: `types.ErrInvalidSchemaElement` for a nil schema element, or one carrying no physical type where the rendering needs one (raw mode, which is a reading of that type and nothing else, and the `DECIMAL` converter, the one interpreted converter that reads it), and `types.ErrUnsupportedValueMode` for a mode outside the two defined ones. A caller can tell the three apart with `errors.Is` rather than by matching on strings.
 
 On error the returned value is a rendering rather than nil, so a caller that wants to carry on with one can: the substitute `ConvertToJSONType` produces in interpreted mode, and in raw mode the base64 of the bytes for a byte-backed column of the wrong width, the value itself otherwise. `ConvertValue` also honours `WithValueMode`, which is how a value is read back in the raw form it was written; see [Value Modes](#value-modes).

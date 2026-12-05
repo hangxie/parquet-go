@@ -20,6 +20,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/marshal"
 	"github.com/hangxie/parquet-go/v3/parquet"
+	"github.com/hangxie/parquet-go/v3/schema"
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 	"github.com/hangxie/parquet-go/v3/source/writerfile"
 	"github.com/hangxie/parquet-go/v3/types"
@@ -1498,5 +1499,249 @@ func TestReadOptionalGroupWithVariant(t *testing.T) {
 		path := common.PathToStr([]string{common.ParGoRootExName, "g", "inner"})
 		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &got, path))
 		require.Equal(t, []*inner{nil, nil, rows[2].G.Inner, rows[3].G.Inner}, got)
+	})
+}
+
+type (
+	namedBool    bool
+	namedInt32   int32
+	namedInt64   int64
+	namedFloat32 float32
+	namedFloat64 float64
+	namedString  string
+	namedBytes   []byte
+)
+
+// namedTypeOf maps each built-in a column can hold to a type defined from it.
+var namedTypeOf = map[reflect.Type]reflect.Type{
+	reflect.TypeFor[bool]():    reflect.TypeFor[namedBool](),
+	reflect.TypeFor[int32]():   reflect.TypeFor[namedInt32](),
+	reflect.TypeFor[int64]():   reflect.TypeFor[namedInt64](),
+	reflect.TypeFor[float32](): reflect.TypeFor[namedFloat32](),
+	reflect.TypeFor[float64](): reflect.TypeFor[namedFloat64](),
+	reflect.TypeFor[string]():  reflect.TypeFor[namedString](),
+	reflect.TypeFor[[]byte]():  reflect.TypeFor[namedBytes](),
+}
+
+// withNamedTypes rebuilds t with every built-in replaced by its named type, keeping the tags.
+func withNamedTypes(t reflect.Type) reflect.Type {
+	if n, ok := namedTypeOf[t]; ok {
+		return n
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return reflect.PointerTo(withNamedTypes(t.Elem()))
+	case reflect.Slice:
+		return reflect.SliceOf(withNamedTypes(t.Elem()))
+	case reflect.Map:
+		return reflect.MapOf(withNamedTypes(t.Key()), withNamedTypes(t.Elem()))
+	case reflect.Struct:
+		fields := make([]reflect.StructField, t.NumField())
+		for i := range fields {
+			fields[i] = t.Field(i)
+			fields[i].Type = withNamedTypes(fields[i].Type)
+		}
+		return reflect.StructOf(fields)
+	}
+	return t
+}
+
+// convertDeep copies src into dt, the type withNamedTypes built from src's.
+func convertDeep(src reflect.Value, dt reflect.Type) reflect.Value {
+	switch src.Kind() {
+	case reflect.Pointer:
+		if src.IsNil() {
+			return reflect.Zero(dt)
+		}
+		p := reflect.New(dt.Elem())
+		p.Elem().Set(convertDeep(src.Elem(), dt.Elem()))
+		return p
+	case reflect.Slice:
+		if src.Type().Elem().Kind() == reflect.Uint8 {
+			return src.Convert(dt)
+		}
+		if src.IsNil() {
+			return reflect.Zero(dt)
+		}
+		s := reflect.MakeSlice(dt, src.Len(), src.Len())
+		for i := range src.Len() {
+			s.Index(i).Set(convertDeep(src.Index(i), dt.Elem()))
+		}
+		return s
+	case reflect.Map:
+		m := reflect.MakeMap(dt)
+		for iter := src.MapRange(); iter.Next(); {
+			m.SetMapIndex(convertDeep(iter.Key(), dt.Key()), convertDeep(iter.Value(), dt.Elem()))
+		}
+		return m
+	case reflect.Struct:
+		s := reflect.New(dt).Elem()
+		for i := range src.NumField() {
+			s.Field(i).Set(convertDeep(src.Field(i), dt.Field(i).Type))
+		}
+		return s
+	}
+	return src.Convert(dt)
+}
+
+type namedParityInner struct {
+	Dec int32  `parquet:"name=dec, type=INT32, convertedtype=DECIMAL, precision=9, scale=2"`
+	Txt string `parquet:"name=txt, type=BYTE_ARRAY, convertedtype=UTF8"`
+}
+
+// namedParityRow has a column per physical type and annotation family, primitives before OptDec.
+type namedParityRow struct {
+	Bool     bool    `parquet:"name=bool, type=BOOLEAN, bloomfilter=true"`
+	I32      int32   `parquet:"name=i32, type=INT32, bloomfilter=true"`
+	I32Dec   int32   `parquet:"name=i32dec, type=INT32, convertedtype=DECIMAL, precision=9, scale=2"`
+	I32DecL  int32   `parquet:"name=i32decl, type=INT32, logicaltype=DECIMAL, logicaltype.precision=9, logicaltype.scale=2"`
+	Date     int32   `parquet:"name=date, type=INT32, convertedtype=DATE"`
+	TimeMs   int32   `parquet:"name=timems, type=INT32, convertedtype=TIME_MILLIS"`
+	TimeMsL  int32   `parquet:"name=timemsl, type=INT32, logicaltype=TIME, logicaltype.isadjustedtoutc=true, logicaltype.unit=MILLIS"`
+	Int8     int32   `parquet:"name=int8, type=INT32, convertedtype=INT_8"`
+	Uint16   int32   `parquet:"name=uint16, type=INT32, convertedtype=UINT_16"`
+	Uint32   int32   `parquet:"name=uint32, type=INT32, convertedtype=UINT_32"`
+	U8L      int32   `parquet:"name=u8l, type=INT32, logicaltype=INTEGER, logicaltype.bitwidth=8, logicaltype.issigned=false"`
+	I64      int64   `parquet:"name=i64, type=INT64, bloomfilter=true"`
+	I64Dec   int64   `parquet:"name=i64dec, type=INT64, convertedtype=DECIMAL, precision=18, scale=2"`
+	TimeUs   int64   `parquet:"name=timeus, type=INT64, convertedtype=TIME_MICROS"`
+	TimeNsL  int64   `parquet:"name=timensl, type=INT64, logicaltype=TIME, logicaltype.isadjustedtoutc=false, logicaltype.unit=NANOS"`
+	TsMs     int64   `parquet:"name=tsms, type=INT64, convertedtype=TIMESTAMP_MILLIS"`
+	TsNsL    int64   `parquet:"name=tsnsl, type=INT64, logicaltype=TIMESTAMP, logicaltype.isadjustedtoutc=true, logicaltype.unit=NANOS"`
+	Uint64   int64   `parquet:"name=uint64, type=INT64, convertedtype=UINT_64"`
+	Int96    string  `parquet:"name=int96, type=INT96"`
+	F32      float32 `parquet:"name=f32, type=FLOAT, bloomfilter=true"`
+	F64      float64 `parquet:"name=f64, type=DOUBLE"`
+	F64Inf   float64 `parquet:"name=f64inf, type=DOUBLE"`
+	BA       string  `parquet:"name=ba, type=BYTE_ARRAY, bloomfilter=true"`
+	BABytes  []byte  `parquet:"name=babytes, type=BYTE_ARRAY"`
+	UTF8     string  `parquet:"name=utf8, type=BYTE_ARRAY, convertedtype=UTF8, encoding=PLAIN_DICTIONARY"`
+	Enum     string  `parquet:"name=enum, type=BYTE_ARRAY, convertedtype=ENUM"`
+	JSON     string  `parquet:"name=json, type=BYTE_ARRAY, convertedtype=JSON"`
+	BADec    string  `parquet:"name=badec, type=BYTE_ARRAY, convertedtype=DECIMAL, precision=20, scale=2"`
+	FDec     []byte  `parquet:"name=fdec, type=FIXED_LEN_BYTE_ARRAY, convertedtype=DECIMAL, precision=10, scale=2, length=12"`
+	UUID     string  `parquet:"name=uuid, type=FIXED_LEN_BYTE_ARRAY, length=16, logicaltype=UUID"`
+	F16      string  `parquet:"name=f16, type=FIXED_LEN_BYTE_ARRAY, length=2, logicaltype=FLOAT16"`
+	Interval []byte  `parquet:"name=interval, type=FIXED_LEN_BYTE_ARRAY, convertedtype=INTERVAL, length=12"`
+	Geom     []byte  `parquet:"name=geom, type=BYTE_ARRAY, logicaltype=GEOMETRY"`
+	Geog     string  `parquet:"name=geog, type=BYTE_ARRAY, logicaltype=GEOGRAPHY"`
+	FLBA     string  `parquet:"name=flba, type=FIXED_LEN_BYTE_ARRAY, length=4"`
+
+	OptDec  *int32             `parquet:"name=optdec, type=INT32, convertedtype=DECIMAL, precision=9, scale=2"`
+	OptNil  *int64             `parquet:"name=optnil, type=INT64, convertedtype=TIMESTAMP_MILLIS"`
+	ListDec []int32            `parquet:"name=listdec, type=LIST, valuetype=INT32, valueconvertedtype=DECIMAL, valueprecision=9, valuescale=2"`
+	ListStr []string           `parquet:"name=liststr, type=LIST, valuetype=BYTE_ARRAY, valueconvertedtype=UTF8"`
+	Rep     []int64            `parquet:"name=rep, type=INT64, convertedtype=TIMESTAMP_MICROS, repetitiontype=REPEATED"`
+	Map     map[string]int32   `parquet:"name=map, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=INT32, valueconvertedtype=DECIMAL, valueprecision=9, valuescale=2"`
+	Nested  namedParityInner   `parquet:"name=nested"`
+	NestedL []namedParityInner `parquet:"name=nestedl, type=LIST"`
+}
+
+// TestRoundTrip_NamedTypesMatchBuiltins checks that types defined from built-ins write, read and render as the built-ins do.
+func TestRoundTrip_NamedTypesMatchBuiltins(t *testing.T) {
+	pointWKB := []byte{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0x40}
+	int96 := "\x00\x60\xfd\x4b\x32\x29\x00\x00\x59\x68\x25\x00"
+	fdec := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}
+	interval := []byte{1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0}
+	dec := int32(256)
+	builtinRows := []namedParityRow{
+		{
+			Bool: true, I32: 7, I32Dec: 256, I32DecL: -256, Date: 19723, TimeMs: 3723004, TimeMsL: 3723004,
+			Int8: -5, Uint16: 60000, Uint32: -1, U8L: 255,
+			I64: 9, I64Dec: -12345, TimeUs: 3723004005, TimeNsL: 3723004005006,
+			TsMs: 1700000000123, TsNsL: 1700000000123456789, Uint64: -1,
+			Int96: int96, F32: 1.5, F64: -2.25, F64Inf: math.Inf(1),
+			BA: "raw\xff", BABytes: []byte{0, 1, 2}, UTF8: "héllo", Enum: "RED", JSON: `{"a":1}`,
+			BADec: "\x01\x00", FDec: fdec, UUID: "0123456789abcdef", F16: "\x00\x3c", Interval: interval,
+			Geom: pointWKB, Geog: string(pointWKB), FLBA: "abcd",
+			OptDec: &dec, ListDec: []int32{1, 256}, ListStr: []string{"a", "b"}, Rep: []int64{1, 2},
+			Map: map[string]int32{"k": 256}, Nested: namedParityInner{Dec: 256, Txt: "in"},
+			NestedL: []namedParityInner{{Dec: 1, Txt: "x"}},
+		},
+		// Distinct values make the statistics and bloom filters depend on more than one row.
+		{I32: 8, I64: 10, F32: 2.5, BA: "b", Int96: int96, FDec: fdec, UUID: "fedcba9876543210", F16: "\x00\xbc", Interval: interval, FLBA: "wxyz"},
+	}
+	namedRowType := withNamedTypes(reflect.TypeFor[namedParityRow]())
+	builtinAny := make([]any, len(builtinRows))
+	namedRows := make([]any, len(builtinRows))
+	for i, row := range builtinRows {
+		builtinAny[i] = row
+		namedRows[i] = convertDeep(reflect.ValueOf(row), namedRowType).Interface()
+	}
+
+	writeRows := func(obj any, rows []any) []byte {
+		fw := buffer.NewBufferWriter()
+		pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, obj)
+		require.NoError(t, err)
+		for _, row := range rows {
+			require.NoError(t, pw.WriteWithContext(t.Context(), row))
+		}
+		require.NoError(t, pw.WriteStopWithContext(t.Context()))
+		return fw.Bytes()
+	}
+	builtinFile := writeRows(new(namedParityRow), builtinAny)
+	namedFile := writeRows(reflect.New(namedRowType).Interface(), namedRows)
+
+	t.Run("write", func(t *testing.T) {
+		// Byte equality covers values, statistics, dictionaries and bloom filters at once.
+		require.Equal(t, builtinFile, namedFile)
+	})
+
+	t.Run("read", func(t *testing.T) {
+		readRows := func(file []byte, obj any, rowType reflect.Type) reflect.Value {
+			pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(file), obj)
+			require.NoError(t, err)
+			defer func() { _ = pr.ReadStop() }()
+			rows := reflect.New(reflect.SliceOf(rowType))
+			rows.Elem().Set(reflect.MakeSlice(reflect.SliceOf(rowType), len(namedRows), len(namedRows)))
+			require.NoError(t, pr.ReadWithContext(t.Context(), rows.Interface()))
+			return rows.Elem()
+		}
+		// The built-in read is the reference: an absent list reads back empty for both.
+		want := readRows(builtinFile, new(namedParityRow), reflect.TypeFor[namedParityRow]())
+		got := readRows(namedFile, reflect.New(namedRowType).Interface(), namedRowType)
+		for i := range namedRows {
+			require.Equal(t, convertDeep(want.Index(i), namedRowType).Interface(), got.Index(i).Interface())
+		}
+	})
+
+	sh, err := schema.NewSchemaHandlerFromStruct(new(namedParityRow))
+	require.NoError(t, err)
+	requireSameRendering := func(t *testing.T, want, got any, wantErr, gotErr error, msg string) {
+		t.Helper()
+		require.Equal(t, fmt.Sprint(wantErr), fmt.Sprint(gotErr), msg)
+		wantJSON, err := json.Marshal(want)
+		require.NoError(t, err)
+		gotJSON, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.JSONEq(t, string(wantJSON), string(gotJSON), msg)
+	}
+
+	t.Run("convert to JSON friendly", func(t *testing.T) {
+		for _, enforceUTF8 := range []bool{false, true} {
+			for i := range builtinRows {
+				want, wantErr := marshal.ConvertToJSONFriendly(builtinAny[i], sh, marshal.WithEnforceUTF8(enforceUTF8))
+				got, gotErr := marshal.ConvertToJSONFriendly(namedRows[i], sh, marshal.WithEnforceUTF8(enforceUTF8))
+				requireSameRendering(t, want, got, wantErr, gotErr, fmt.Sprintf("row %d, enforceUTF8=%v", i, enforceUTF8))
+			}
+		}
+	})
+
+	t.Run("convert value", func(t *testing.T) {
+		builtin, named := reflect.ValueOf(builtinRows[0]), reflect.ValueOf(namedRows[0])
+		for i := range builtin.NumField() {
+			field := builtin.Type().Field(i)
+			if field.Name == "OptDec" {
+				break
+			}
+			index, ok := sh.MapIndex[common.ParGoRootInName+common.ParGoPathDelimiter+field.Name]
+			require.True(t, ok, field.Name)
+			for _, mode := range []types.ValueMode{types.ValueModeInterpreted, types.ValueModeRaw} {
+				opt := types.WithValueMode(mode)
+				want, wantErr := types.ConvertValue(builtin.Field(i).Interface(), sh.SchemaElements[index], opt)
+				got, gotErr := types.ConvertValue(named.Field(i).Interface(), sh.SchemaElements[index], opt)
+				requireSameRendering(t, want, got, wantErr, gotErr, fmt.Sprintf("%s, %v", field.Name, mode))
+			}
+		}
 	})
 }

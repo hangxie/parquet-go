@@ -17,6 +17,7 @@ func ConvertIntegerLogicalValue(val any, pT *parquet.Type, intType *parquet.IntT
 	bitWidth := intType.GetBitWidth()
 	signed := intType.GetIsSigned()
 
+	// A cast that changes nothing returns val, keeping a named type's own marshaling.
 	cast32 := func(v int32) any {
 		if signed {
 			switch bitWidth {
@@ -24,10 +25,8 @@ func ConvertIntegerLogicalValue(val any, pT *parquet.Type, intType *parquet.IntT
 				return int8(v)
 			case 16:
 				return int16(v)
-			case 32:
-				return v
 			default:
-				return v
+				return val
 			}
 		}
 
@@ -46,7 +45,7 @@ func ConvertIntegerLogicalValue(val any, pT *parquet.Type, intType *parquet.IntT
 	cast64 := func(v int64) any {
 		if signed {
 			if bitWidth == 64 {
-				return v
+				return val
 			}
 			return int32(v)
 		}
@@ -57,14 +56,20 @@ func ConvertIntegerLogicalValue(val any, pT *parquet.Type, intType *parquet.IntT
 		return uint32(v)
 	}
 
+	// Built-ins first, so an int64 never reaches the int32 reflection check.
 	switch v := val.(type) {
 	case int32:
 		return cast32(v)
 	case int64:
 		return cast64(v)
-	default:
-		return val
 	}
+	if v, ok := namedInteger[int32](val); ok {
+		return cast32(v)
+	}
+	if v, ok := namedInteger[int64](val); ok {
+		return cast64(v)
+	}
+	return val
 }
 
 // integerLabel names an integer annotation as the schema spells it, declared width and
@@ -222,7 +227,7 @@ func convertIntegerLogicalValue(val any, pT *parquet.Type, it *parquet.IntType) 
 // value one holds fits the physical INT32. The two paths name the annotation themselves:
 // a scan reports what it would not store, a rendering what the column could not produce.
 func narrowIntegerReason(val any, it *parquet.IntType) string {
-	v, ok := val.(int32)
+	v, ok := valueInt32(val)
 	if !ok {
 		return ""
 	}

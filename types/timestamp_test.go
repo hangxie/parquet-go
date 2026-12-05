@@ -34,6 +34,14 @@ func TestConvertTimestampValue_Micros(t *testing.T) {
 	require.Contains(t, result.(string), "1970-01-01")
 }
 
+func TestConvertTimestampValue_NamedInt64(t *testing.T) {
+	type ticks int64
+	require.Equal(t, "2023-11-14T22:13:20.123Z", ConvertTimestampValue(ticks(1700000000123), parquet.ConvertedType_TIMESTAMP_MILLIS))
+	require.Equal(t, "2023-11-14T22:13:20.123456Z", ConvertTimestampValue(ticks(1700000000123456), parquet.ConvertedType_TIMESTAMP_MICROS))
+	type narrow int32
+	require.Equal(t, narrow(0), ConvertTimestampValue(narrow(0), parquet.ConvertedType_TIMESTAMP_MILLIS))
+}
+
 func TestConvertTimestampValue_UnknownConvertedType(t *testing.T) {
 	// For an unsupported ConvertedType, return value unchanged
 	result := ConvertTimestampValue(int64(12345), parquet.ConvertedType_INT_8)

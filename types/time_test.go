@@ -213,6 +213,29 @@ func TestConvertTimeLogicalValue_NANOS_WrongValueType(t *testing.T) {
 	require.Equal(t, int32(100), result)
 }
 
+func TestConvertTimeLogicalValue_NamedIntegers(t *testing.T) {
+	type millis int32
+	type ticks int64
+	timeOf := func(unit *parquet.TimeUnit) *parquet.TimeType { return &parquet.TimeType{Unit: unit} }
+	tests := []struct {
+		name string
+		val  any
+		tt   *parquet.TimeType
+		want any
+	}{
+		{"MILLIS", millis(3723004), timeOf(&parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}), "01:02:03.004"},
+		{"MICROS", ticks(3723004005), timeOf(&parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}), "01:02:03.004005"},
+		{"NANOS", ticks(3723004005006), timeOf(&parquet.TimeUnit{NANOS: parquet.NewNanoSeconds()}), "01:02:03.004005006"},
+		{"MILLIS wrong width", ticks(3723004), timeOf(&parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}), ticks(3723004)},
+		{"MICROS wrong width", millis(3723004), timeOf(&parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}), millis(3723004)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, ConvertTimeLogicalValue(tc.val, tc.tt))
+		})
+	}
+}
+
 func TestConvertTimeLogicalValue_NilUnit(t *testing.T) {
 	timeType := &parquet.TimeType{Unit: nil}
 	result := ConvertTimeLogicalValue(int32(1000), timeType)

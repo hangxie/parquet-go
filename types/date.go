@@ -22,7 +22,7 @@ func ConvertDateLogicalValue(val any) any {
 		return val
 	}
 
-	if v, ok := val.(int32); ok {
+	if v, ok := valueInt32(val); ok {
 		epochDate := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
 		resultDate := epochDate.AddDate(0, 0, int(v))
 		return resultDate.Format("2006-01-02")
