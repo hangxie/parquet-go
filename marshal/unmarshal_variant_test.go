@@ -480,10 +480,9 @@ func TestNavigateToVariantTarget_Coverage(t *testing.T) {
 	})
 }
 
-func TestVariantRowDefinitionLevels(t *testing.T) {
+func TestVariantDefinitionLevels(t *testing.T) {
 	table := &layout.Table{
 		Path:             []string{"Metadata"},
-		RepetitionLevels: []int32{0, 0, 1, 0, 0},
 		DefinitionLevels: []int32{0, 2, 3, 1, 0},
 	}
 	for _, tc := range []struct {
@@ -494,12 +493,12 @@ func TestVariantRowDefinitionLevels(t *testing.T) {
 	}{
 		{"missing metadata", nil, 0, 1, nil},
 		{"empty range", table, 2, 2, nil},
-		{"row starts in batch", table, 1, 4, []int32{2, 1}},
-		{"no repetitions in batch", table, 3, 5, []int32{1, 0}},
+		{"batch offset", table, 1, 4, []int32{2, 3, 1}},
+		{"final batch", table, 3, 5, []int32{1, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &variantReconstructor{MetadataTable: tc.table}
-			got := variantRowDefinitionLevels(r, map[string]int{"Metadata": tc.begin}, map[string]int{"Metadata": tc.end})
+			got := variantDefinitionLevels(r, map[string]int{"Metadata": tc.begin}, map[string]int{"Metadata": tc.end})
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -540,4 +539,49 @@ func TestUnmarshalAbsentParentOfRequiredVariant(t *testing.T) {
 	var got []row
 	require.NoError(t, Unmarshal(tables, 0, 1, &got, sh, ""))
 	require.Equal(t, []row{{}}, got)
+}
+
+func TestUnmarshalRepeatedVariant(t *testing.T) {
+	type item struct {
+		I int32 `parquet:"name=i, type=INT32"`
+		V any   `parquet:"name=v, type=VARIANT"`
+	}
+	type repeatedGroup struct {
+		L []item `parquet:"name=l, repetitiontype=REPEATED"`
+	}
+	type listGroup struct {
+		L []item `parquet:"name=l, type=LIST"`
+	}
+	type repeated struct {
+		V []any `parquet:"name=v, type=VARIANT, repetitiontype=REPEATED"`
+	}
+	type list struct {
+		L []any `parquet:"name=l, type=LIST, valuetype=VARIANT"`
+	}
+	type mapping struct {
+		M map[string]any `parquet:"name=m, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=VARIANT"`
+	}
+	items := []item{{1, "a"}, {2, "b"}}
+	values := []any{"a", "b"}
+	for _, tc := range []struct {
+		name string
+		row  any
+		path string
+	}{
+		{"repeated group", repeatedGroup{items}, "parquet_go_root.l.v"},
+		{"list of groups", listGroup{items}, "parquet_go_root.l.list.element.v"},
+		{"repeated variant", repeated{values}, "parquet_go_root.v"},
+		{"list of variants", list{values}, "parquet_go_root.l.list.element"},
+		{"map of variants", mapping{map[string]any{"one": "a", "two": "b"}}, "parquet_go_root.m.key_value.value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rowType := reflect.TypeOf(tc.row)
+			sh, err := schema.NewSchemaHandlerFromStruct(reflect.New(rowType).Interface())
+			require.NoError(t, err)
+			tables, err := Marshal([]any{reflect.Zero(rowType).Interface(), tc.row}, sh)
+			require.NoError(t, err)
+			dst := reflect.New(reflect.SliceOf(rowType)).Interface()
+			require.ErrorContains(t, Unmarshal(tables, 0, 2, dst, sh, ""), "cannot reconstruct repeated VARIANT at "+tc.path)
+		})
+	}
 }

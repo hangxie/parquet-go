@@ -407,6 +407,16 @@ Type aliases are supported, for example `type MyString string`, when the base ty
 
 Full and partial reads preserve a nil pointer for an absent optional group containing a VARIANT. A present group still has a non-nil pointer when its VARIANT is null.
 
+Row reads return an error for these VARIANT layouts.
+
+- A directly REPEATED VARIANT field
+- A REPEATED group with a VARIANT field
+- A LIST of structs with a VARIANT field
+- A LIST of VARIANT elements
+- A MAP with VARIANT values
+
+Element-wise reconstruction is tracked in [#693](https://github.com/hangxie/parquet-go/issues/693).
+
 Local-file readers share one file handle across column readers, allowing wide files to be read without a file descriptor per column. See [source reader lifetimes](source/README.md#reader-lifetimes) for ownership and backend differences. Swift readers use a bounded pool of independent streams; see [Swift stream limits](#swift-stream-limits) for configuration and throughput trade-offs.
 
 `types.ConvertValue` renders a column value for output, taking the schema element and the same options the write path does:
