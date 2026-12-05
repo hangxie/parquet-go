@@ -1459,3 +1459,44 @@ func TestPartialReadBelowRepeatedAncestor(t *testing.T) {
 		require.Equal(t, [][]pair{rows[0].R, rows[1].R, nil}, got)
 	})
 }
+
+func TestReadOptionalGroupWithVariant(t *testing.T) {
+	type inner struct {
+		V any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	type group struct {
+		Number int32  `parquet:"name=number, type=INT32"`
+		Inner  *inner `parquet:"name=inner"`
+	}
+	type row struct {
+		G *group `parquet:"name=g"`
+	}
+	rows := []row{{}, {G: &group{Number: 7}}, {G: &group{Inner: &inner{}}}, {G: &group{Inner: &inner{V: "hello"}}}}
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterFromWriterWithContext(t.Context(), &buf, new(row))
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NoError(t, pw.WriteWithContext(t.Context(), r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	t.Run("full", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got := make([]row, len(rows))
+		require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+		require.Equal(t, rows, got)
+	})
+	t.Run("partial group", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got := make([]*group, len(rows))
+		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &got, partialTypePath("g")))
+		require.Equal(t, []*group{nil, rows[1].G, rows[2].G, rows[3].G}, got)
+	})
+	t.Run("partial group containing only a variant", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got := make([]*inner, len(rows))
+		path := common.PathToStr([]string{common.ParGoRootExName, "g", "inner"})
+		require.NoError(t, pr.ReadPartialWithContext(t.Context(), &got, path))
+		require.Equal(t, []*inner{nil, nil, rows[2].G.Inner, rows[3].G.Inner}, got)
+	})
+}
