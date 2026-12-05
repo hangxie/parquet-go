@@ -39,7 +39,7 @@ func findVariantChildNames(childTables map[string][]*layout.Table) (variantChild
 	return names, names.meta != "" || names.value != "" || names.typed != ""
 }
 
-func (r *variantReconstructor) reconstructChildValues(pathPrefix, childName string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte) ([]any, bool, error) {
+func (r *variantReconstructor) reconstructChildValues(pathPrefix, childName string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata) ([]any, bool, error) {
 	if childName == "" {
 		return nil, false, nil
 	}
@@ -72,7 +72,7 @@ func (r *variantReconstructor) isChildTablesRepeated(childTables map[string][]*l
 }
 
 func (r *variantReconstructor) reconstructElementChildren(
-	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte,
+	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata,
 	childTables map[string][]*layout.Table,
 ) (any, error) {
 	tableValues, maxLen, err := r.collectChildValues(pathPrefix, rowIdx, tableBgn, tableEnd, metadata, childTables)
@@ -91,13 +91,13 @@ func (r *variantReconstructor) reconstructElementChildren(
 				elementMap[childName] = slice[i]
 			}
 		}
-		elements[i] = elementFromMap(elementMap, metadata)
+		elements[i] = elementFromMap(elementMap, metadata.at(i))
 	}
 	return elements, nil
 }
 
 func (r *variantReconstructor) collectChildValues(
-	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte,
+	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata,
 	childTables map[string][]*layout.Table,
 ) (map[string][]any, int, error) {
 	tableValues := make(map[string][]any)
@@ -131,7 +131,7 @@ func (r *variantReconstructor) resolveExName(childName, pathPrefix string) strin
 }
 
 func (r *variantReconstructor) reconstructMapChildren(
-	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata []byte,
+	pathPrefix string, rowIdx int, tableBgn, tableEnd map[string]int, metadata elementMetadata,
 	childTables map[string][]*layout.Table,
 ) (any, error) {
 	tableValues := make(map[string][]any)

@@ -21,17 +21,17 @@ func readContainerElementCount(data []byte, pos int, isLarge bool, kind string) 
 }
 
 // decodeObjectValue decodes a variant object value
-func decodeObjectValue(data []byte, offset int, valueHeader uint8, meta *variantMetadata, budget *int) (int, any, error) {
+func (d variantDecoder) decodeObjectValue(data []byte, offset int, valueHeader uint8, budget *int) (int, any, error) {
 	// object_header = is_large << 4 | field_id_size_minus_one << 2 | field_offset_size_minus_one
 	fieldIDSize := int((valueHeader>>2)&0x03) + 1
 	fieldOffsetSize := int(valueHeader&0x03) + 1
 
-	consumed, val, err := decodeObjectSized(data, offset, valueHeader, fieldIDSize, fieldOffsetSize, meta, budget)
+	consumed, val, err := d.decodeObjectSized(data, offset, valueHeader, fieldIDSize, fieldOffsetSize, budget)
 	if err != nil && fieldIDSize != fieldOffsetSize {
 		// Releases up to v3.8.3 wrote the two widths in the opposite bit positions. Nothing
 		// in the header tells the layouts apart, so the older reading is only tried once the
 		// conforming one has failed, which the span check above makes it do promptly.
-		if legacyConsumed, legacyVal, legacyErr := decodeObjectSized(data, offset, valueHeader, fieldOffsetSize, fieldIDSize, meta, budget); legacyErr == nil {
+		if legacyConsumed, legacyVal, legacyErr := d.decodeObjectSized(data, offset, valueHeader, fieldOffsetSize, fieldIDSize, budget); legacyErr == nil {
 			return legacyConsumed, legacyVal, nil
 		}
 	}
@@ -39,7 +39,7 @@ func decodeObjectValue(data []byte, offset int, valueHeader uint8, meta *variant
 }
 
 // decodeObjectSized decodes a variant object value with the given header field widths.
-func decodeObjectSized(data []byte, offset int, valueHeader uint8, fieldIDSize, fieldOffsetSize int, meta *variantMetadata, budget *int) (int, any, error) {
+func (d variantDecoder) decodeObjectSized(data []byte, offset int, valueHeader uint8, fieldIDSize, fieldOffsetSize int, budget *int) (int, any, error) {
 	isLarge := (valueHeader>>4)&1 == 1
 	numElements, pos, err := readContainerElementCount(data, offset+1, isLarge, "object")
 	if err != nil {
@@ -94,10 +94,10 @@ func decodeObjectSized(data []byte, offset int, valueHeader uint8, fieldIDSize, 
 	result := make(map[string]any)
 	for i := range numElements {
 		fieldID := fieldIDs[i]
-		if fieldID >= len(meta.dictionary) {
-			return 0, nil, fmt.Errorf("field ID %d exceeds dictionary size %d", fieldID, len(meta.dictionary))
+		if fieldID >= len(d.dictionary) {
+			return 0, nil, fmt.Errorf("field ID %d exceeds dictionary size %d", fieldID, len(d.dictionary))
 		}
-		fieldName := meta.dictionary[fieldID]
+		fieldName := d.dictionary[fieldID]
 
 		start := fieldOffsets[i]
 		valueOffset := valuesStart + start
@@ -106,7 +106,7 @@ func decodeObjectSized(data []byte, offset int, valueHeader uint8, fieldIDSize, 
 			end = ends[start]
 		}
 		valueEnd := valuesStart + end
-		consumed, val, err := decodeVariantValueAt(data[:valueEnd], valueOffset, meta, budget)
+		consumed, val, err := d.decodeVariantValueAt(data[:valueEnd], valueOffset, budget)
 		if err != nil {
 			return 0, nil, fmt.Errorf("decode object field %q: %w", fieldName, err)
 		}
@@ -153,7 +153,7 @@ func objectValueEnds(offsets []int) (map[int]int, error) {
 }
 
 // decodeArrayValue decodes a variant array value
-func decodeArrayValue(data []byte, offset int, valueHeader uint8, meta *variantMetadata, budget *int) (int, any, error) {
+func (d variantDecoder) decodeArrayValue(data []byte, offset int, valueHeader uint8, budget *int) (int, any, error) {
 	// array_header = is_large << 2 | element_offset_size_minus_one
 	elementOffsetSize := int((valueHeader & 0x03) + 1)
 	isLarge := (valueHeader>>2)&1 == 1
@@ -200,7 +200,7 @@ func decodeArrayValue(data []byte, offset int, valueHeader uint8, meta *variantM
 	for i := range numElements {
 		valueOffset := valuesStart + elementOffsets[i]
 		valueEnd := valuesStart + elementOffsets[i+1]
-		consumed, val, err := decodeVariantValueAt(data[:valueEnd], valueOffset, meta, budget)
+		consumed, val, err := d.decodeVariantValueAt(data[:valueEnd], valueOffset, budget)
 		if err != nil {
 			return 0, nil, fmt.Errorf("decode array element %d: %w", i, err)
 		}

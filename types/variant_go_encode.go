@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"encoding/json"
@@ -16,13 +17,13 @@ import (
 // Supported types:
 //   - nil: variant null
 //   - bool: variant true/false
-//   - int8, int16, int32, int64: variant integers
+//   - int, int8, int16, int32, int64: variant integers
 //   - float32: variant float
 //   - float64: variant double
 //   - string: variant string (short or long based on length)
 //   - []byte: variant binary
 //   - []any: variant array (recursively encodes elements)
-//   - map[string]any: variant object (requires metadata for field IDs)
+//   - json.Number: variant integer or double
 func EncodeGoValueAsVariant(v any) ([]byte, error) {
 	if v == nil {
 		return EncodeVariantNull(), nil
@@ -175,6 +176,25 @@ func encodeSliceAsVariant(arr []any, metadata []byte) ([]byte, error) {
 	return EncodeVariantArray(encodedElements), nil
 }
 
+// encodeEmbeddedVariant rewrites container field IDs against the enclosing dictionary.
+func encodeEmbeddedVariant(v Variant, metadata []byte) ([]byte, error) {
+	if len(v.Value) == 0 {
+		return EncodeVariantNull(), nil
+	}
+	if !v.isContainer() || len(v.Metadata) == 0 || bytes.Equal(v.Metadata, metadata) {
+		return v.Value, nil
+	}
+	meta, err := decodeVariantMetadata(v.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("decode embedded variant metadata: %w", err)
+	}
+	value, err := (variantDecoder{variantMetadata: meta, keepEncodedScalars: true}).decode(v.Value)
+	if err != nil {
+		return nil, fmt.Errorf("decode embedded variant value: %w", err)
+	}
+	return EncodeGoValueAsVariantWithMetadata(value, metadata)
+}
+
 // EncodeGoValueAsVariantWithMetadata encodes a Go value as variant value bytes,
 // using the provided metadata for field ID lookup in objects.
 // This handles map[string]any by looking up field names in the metadata dictionary.
@@ -184,13 +204,13 @@ func EncodeGoValueAsVariantWithMetadata(v any, metadata []byte) ([]byte, error) 
 	}
 
 	if variant, ok := v.(Variant); ok {
-		return variant.Value, nil
+		return encodeEmbeddedVariant(variant, metadata)
 	}
 	if ptr, ok := v.(*Variant); ok {
 		if ptr == nil {
 			return EncodeVariantNull(), nil
 		}
-		return ptr.Value, nil
+		return encodeEmbeddedVariant(*ptr, metadata)
 	}
 
 	if obj, ok := v.(map[string]any); ok {
@@ -208,9 +228,9 @@ func EncodeGoValueAsVariantWithMetadata(v any, metadata []byte) ([]byte, error) 
 	return EncodeGoValueAsVariant(v)
 }
 
-// AnyToVariant converts a Go value to a Variant struct.
-// It supports the same types as EncodeGoValueAsVariant (primitives, []any, map[string]any).
-// For maps, it automatically builds the metadata dictionary from all keys found in the value.
+// AnyToVariant encodes a Go value, building a dictionary from object keys and exported struct field names.
+// It accepts the inputs supported by [EncodeGoValueAsVariant] plus map[string]any, structs, Variant, and *Variant.
+// Embedded variants containing object field IDs must supply their own metadata.
 func AnyToVariant(v any) (Variant, error) {
 	if v == nil {
 		return Variant{Metadata: []byte{0x01, 0x00, 0x00}, Value: EncodeVariantNull()}, nil
@@ -231,7 +251,9 @@ func AnyToVariant(v any) (Variant, error) {
 
 	// 1. Collect all keys for metadata
 	keys := make(map[string]struct{})
-	collectKeys(v, keys)
+	if err := collectKeys(v, keys); err != nil {
+		return Variant{}, fmt.Errorf("build variant dictionary: %w", err)
+	}
 
 	// 2. Encode metadata (sorted for performance/canonicalization)
 	fieldNames := make([]string, 0, len(keys))

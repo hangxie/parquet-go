@@ -5,43 +5,67 @@ import (
 	"reflect"
 )
 
-func collectKeys(v any, keys map[string]struct{}) {
-	if v == nil {
-		return
-	}
-	val := reflect.ValueOf(v)
-	switch val.Kind() {
-	case reflect.Map:
-		// iterate map keys
-		iter := val.MapRange()
-		for iter.Next() {
-			k := iter.Key()
-			if k.Kind() == reflect.String {
-				keys[k.String()] = struct{}{}
-				collectKeys(iter.Value().Interface(), keys)
-			}
+func collectKeys(v any, keys map[string]struct{}) error {
+	switch value := v.(type) {
+	case Variant:
+		if !value.isContainer() {
+			return nil
 		}
-	case reflect.Slice, reflect.Array:
-		for i := 0; i < val.Len(); i++ {
-			collectKeys(val.Index(i).Interface(), keys)
-		}
-	case reflect.Struct:
-		t := val.Type()
-		for i := 0; i < val.NumField(); i++ {
-			field := t.Field(i)
-			if field.PkgPath != "" { // unexported
-				continue
+		if len(value.Metadata) == 0 {
+			// A container that decodes with an empty dictionary has no field IDs to remap.
+			decoder := variantDecoder{variantMetadata: &variantMetadata{}, keepEncodedScalars: true}
+			if _, err := decoder.decode(value.Value); err != nil {
+				return fmt.Errorf("decode embedded variant without metadata: %w", err)
 			}
-			// Use field name
-			name := field.Name
+			return nil
+		}
+		meta, err := decodeVariantMetadata(value.Metadata)
+		if err != nil {
+			return fmt.Errorf("decode embedded variant metadata: %w", err)
+		}
+		for _, name := range meta.dictionary {
 			keys[name] = struct{}{}
-			collectKeys(val.Field(i).Interface(), keys)
 		}
-	case reflect.Pointer, reflect.Interface:
-		if !val.IsNil() {
-			collectKeys(val.Elem().Interface(), keys)
+	case map[string]any:
+		for name, child := range value {
+			keys[name] = struct{}{}
+			if err := collectKeys(child, keys); err != nil {
+				return fmt.Errorf("object field %q: %w", name, err)
+			}
+		}
+	case []any:
+		for i, child := range value {
+			if err := collectKeys(child, keys); err != nil {
+				return fmt.Errorf("array element %d: %w", i, err)
+			}
+		}
+	default:
+		val := reflect.ValueOf(v)
+		switch val.Kind() {
+		case reflect.Pointer:
+			if !val.IsNil() {
+				return collectKeys(val.Elem().Interface(), keys)
+			}
+		case reflect.Struct:
+			return collectStructKeys(val, keys)
 		}
 	}
+	return nil
+}
+
+func collectStructKeys(val reflect.Value, keys map[string]struct{}) error {
+	t := val.Type()
+	for i := range val.NumField() {
+		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		keys[field.Name] = struct{}{}
+		if err := collectKeys(val.Field(i).Interface(), keys); err != nil {
+			return fmt.Errorf("struct field %q: %w", field.Name, err)
+		}
+	}
+	return nil
 }
 
 // MergeVariantWithTypedValue merges a partially decoded variant value with a typed value.

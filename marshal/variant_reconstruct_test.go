@@ -915,3 +915,44 @@ func TestVariantReconstructor_reconstructValue_Coverage(t *testing.T) {
 		require.Equal(t, int32(123), valAny)
 	})
 }
+
+func TestReconstructRepeatedShreddedVariantDictionaries(t *testing.T) {
+	type residual struct {
+		Value []byte `parquet:"name=value, type=BYTE_ARRAY"`
+	}
+	type fields struct {
+		F residual `parquet:"name=f"`
+	}
+	type element struct {
+		Metadata    []byte `parquet:"name=metadata, type=BYTE_ARRAY"`
+		Typed_value fields `parquet:"name=typed_value"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(struct {
+		Items []element `parquet:"name=items, type=LIST"`
+	}))
+	require.NoError(t, err)
+	path := []string{common.ParGoRootInName, "Items", "List", "Element"}
+	tables := map[string]*layout.Table{}
+	bgn, end := map[string]int{}, map[string]int{}
+	add := func(suffix []string, values []any) {
+		p := append(append([]string{}, path...), suffix...)
+		dl, err := sh.MaxDefinitionLevel(p)
+		require.NoError(t, err)
+		key := common.PathToStr(p)
+		tables[key] = &layout.Table{Path: p, Values: values, RepetitionLevels: []int32{0, 1}, DefinitionLevels: []int32{dl, dl}}
+		bgn[key], end[key] = 0, 2
+	}
+	add([]string{"Metadata"}, []any{types.EncodeVariantMetadata([]string{"f", "p"}), types.EncodeVariantMetadata([]string{"f", "q", "r"})})
+	one := [][]byte{types.EncodeVariantInt8(1)}
+	add([]string{"Typed_value", "F", "Value"}, []any{types.EncodeVariantObject([]int{1}, one), types.EncodeVariantObject([]int{2}, one)})
+	r := variantReconstructor{Path: common.PathToStr(path[:2]), tableMap: &tables, SchemaHandler: sh}
+	got, err := r.Reconstruct(0, bgn, end)
+	require.NoError(t, err)
+	value, err := types.ConvertVariantValue(got)
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"f": map[string]any{"p": int8(1)}}, map[string]any{"f": map[string]any{"r": int8(1)}}}, value)
+
+	add([]string{"Metadata"}, []any{nil, int32(42)})
+	_, err = r.Reconstruct(0, bgn, end)
+	require.ErrorContains(t, err, "variant element 1 metadata")
+}

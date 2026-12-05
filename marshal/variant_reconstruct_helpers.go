@@ -36,34 +36,43 @@ func resolveMetadata(val any, fallback []byte) ([]byte, error) {
 	return defaultVariantMetadata, nil
 }
 
-func effectiveMetadataForTyped(metadataValues []any, metadataSet bool, fallback []byte) []byte {
-	if metadataSet && len(metadataValues) > 0 {
-		if m, ok := metadataValues[0].([]byte); ok {
-			return m
-		}
-		if s, ok := metadataValues[0].(string); ok {
-			return []byte(s)
-		}
+type elementMetadata [][]byte
+
+func (m elementMetadata) at(i int) []byte {
+	// A single enclosing VARIANT supplies the dictionary for all its repeated children.
+	if len(m) == 1 {
+		return m[0]
 	}
-	return fallback
+	if i < len(m) {
+		return m[i]
+	}
+	return defaultVariantMetadata
+}
+
+func metadataForElements(values []any, inherited elementMetadata) (elementMetadata, error) {
+	if len(values) == 0 {
+		return inherited, nil
+	}
+	result := make(elementMetadata, len(values))
+	for i, value := range values {
+		meta, err := resolveMetadata(value, inherited.at(i))
+		if err != nil {
+			return nil, fmt.Errorf("variant element %d metadata: %w", i, err)
+		}
+		result[i] = meta
+	}
+	return result, nil
 }
 
 func isVariantResultNull(v types.Variant) bool {
 	return len(v.Value) == 0 || (len(v.Value) == 1 && v.Value[0] == 0)
 }
 
-func buildVariantResults(maxLen int, metadataValues, valueValues, typedValueValues []any, metadata []byte) ([]types.Variant, error) {
+func buildVariantResults(maxLen int, valueValues, typedValueValues []any, metadata elementMetadata) ([]types.Variant, error) {
 	results := make([]types.Variant, maxLen)
 	for i := range maxLen {
-		var metaVal any
-		if i < len(metadataValues) {
-			metaVal = metadataValues[i]
-		}
-		elMetadata, err := resolveMetadata(metaVal, metadata)
-		if err != nil {
-			return nil, fmt.Errorf("variant element %d metadata: %w", i, err)
-		}
-
+		elMetadata := metadata.at(i)
+		var err error
 		var elValue []byte
 		if i < len(valueValues) && valueValues[i] != nil {
 			elValue, err = toByteSlice(valueValues[i], "value")
