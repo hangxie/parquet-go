@@ -773,3 +773,56 @@ func TestNewSchemaHandlerFromSchemaListTrailingElementsCompatibility(t *testing.
 	require.Equal(t, []string{"Extra"}, sh.ValueColumns)
 	require.Equal(t, int32(1), sh.MapIndex["Extra"])
 }
+
+func TestInferredSiblingNames(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		columns []string
+		want    []string
+	}{
+		{"case", []string{"foo", "Foo"}, []string{"Foo_1", "Foo"}},
+		{"reversed", []string{"Foo", "foo"}, []string{"Foo", "Foo_1"}},
+		{"reserved suffix", []string{"foo", "Foo", "foo_1"}, []string{"Foo_2", "Foo", "Foo_1"}},
+		{"encoded punctuation", []string{"a-b", "a45b"}, []string{"A45b", "A45b_1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			elements := []*parquet.SchemaElement{{Name: "root", NumChildren: common.ToPtr(int32(len(tc.columns)))}}
+			for _, name := range tc.columns {
+				elements = append(elements, &parquet.SchemaElement{Name: name, Type: common.ToPtr(parquet.Type_INT32)})
+			}
+			sh, err := NewSchemaHandlerFromSchemaListWithError(elements)
+			require.NoError(t, err)
+			for i, want := range tc.want {
+				require.Equal(t, want, sh.GetInName(i+1))
+				require.Equal(t, tc.columns[i], sh.GetExName(i+1))
+			}
+		})
+	}
+}
+
+func TestInferredNestedSiblingPaths(t *testing.T) {
+	two := common.ToPtr(int32(2))
+	leaf := common.ToPtr(parquet.Type_INT32)
+	sh, err := NewSchemaHandlerFromSchemaListWithError([]*parquet.SchemaElement{
+		{Name: "root", NumChildren: two},
+		{Name: "g", NumChildren: two},
+		{Name: "foo", Type: leaf},
+		{Name: "Foo", Type: leaf},
+		{Name: "G", NumChildren: two},
+		{Name: "foo", Type: leaf},
+		{Name: "Foo", Type: leaf},
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct{ group, field, inGroup, inField string }{
+		{"g", "foo", "G_1", "Foo_1"},
+		{"g", "Foo", "G_1", "Foo"},
+		{"G", "foo", "G", "Foo_1"},
+		{"G", "Foo", "G", "Foo"},
+	} {
+		ex := common.PathToStr([]string{"root", tc.group, tc.field})
+		in := common.PathToStr([]string{"Root", tc.inGroup, tc.inField})
+		require.Equal(t, in, sh.ExPathToInPath[ex])
+		require.Equal(t, ex, sh.InPathToExPath[in])
+		require.Contains(t, sh.ValueColumns, in)
+	}
+}
