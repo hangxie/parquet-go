@@ -1858,3 +1858,66 @@ func TestRoundTrip_UINT32IntoWiderField(t *testing.T) {
 	// An int32 field and an any keep the stored bit pattern, as they always have.
 	require.Equal(t, written, got[0])
 }
+
+func TestReadIntegerOutOfRange(t *testing.T) {
+	type sourceRow struct {
+		Count int32 `parquet:"name=count, type=INT32"`
+	}
+	type destRow struct {
+		Count int8 `parquet:"name=count, type=INT32"`
+	}
+	fw := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(sourceRow))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(t.Context(), sourceRow{Count: 1000}))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(destRow))
+	require.NoError(t, err)
+	defer func() { _ = pr.ReadStop() }()
+	rows := make([]destRow, 1)
+	require.ErrorContains(t, pr.ReadWithContext(t.Context(), &rows), "integer value 1000 out of range for int8")
+}
+
+func TestReadUint64Destinations(t *testing.T) {
+	type row struct {
+		Value uint64 `parquet:"name=value, type=INT64, convertedtype=UINT_64"`
+	}
+	fw := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(row))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(t.Context(), row{Value: math.MaxUint64}))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	for _, tc := range []struct {
+		destination reflect.Type
+		want        any
+		overflow    bool
+	}{
+		{reflect.TypeFor[float32](), float32(math.MaxUint64), false},
+		{reflect.TypeFor[float64](), float64(math.MaxUint64), false},
+		{reflect.TypeFor[uint64](), uint64(math.MaxUint64), false},
+		{reflect.TypeFor[int64](), int64(-1), false},
+		{reflect.TypeFor[any](), int64(-1), false},
+		{reflect.TypeFor[int32](), int32(0), true},
+		{reflect.TypeFor[uint32](), uint32(0), true},
+	} {
+		field := reflect.TypeFor[row]().Field(0)
+		field.Type = tc.destination
+		t.Run(field.Type.String(), func(t *testing.T) {
+			dest := reflect.StructOf([]reflect.StructField{field})
+			pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), reflect.New(dest).Interface())
+			require.NoError(t, err)
+			defer func() { _ = pr.ReadStop() }()
+			rows := reflect.New(reflect.SliceOf(dest))
+			rows.Elem().Set(reflect.MakeSlice(rows.Elem().Type(), 1, 1))
+			err = pr.ReadWithContext(t.Context(), rows.Interface())
+			if tc.overflow {
+				require.ErrorContains(t, err, "18446744073709551615 out of range for "+field.Type.String())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, rows.Elem().Index(0).Field(0).Interface())
+		})
+	}
+}

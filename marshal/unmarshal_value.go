@@ -2,6 +2,7 @@ package marshal
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 
@@ -50,7 +51,7 @@ func shouldIncrementSlice(isOldList bool, sliceRec *SliceRecord, rl, repetitionL
 }
 
 // handleOldListLeaf appends a two-level list's element, converted as a scalar field's value is.
-func handleOldListLeaf(po reflect.Value, val any, uint32Bits bool) error {
+func handleOldListLeaf(po reflect.Value, val any, unsignedBits bool) error {
 	if !po.IsValid() || po.Kind() != reflect.Struct || po.NumField() != 1 {
 		return nil
 	}
@@ -59,8 +60,8 @@ func handleOldListLeaf(po reflect.Value, val any, uint32Bits bool) error {
 	}
 	arrayField := po.Field(0)
 	elem := reflect.New(arrayField.Type().Elem()).Elem()
-	if uint32Bits {
-		val = uint32Value(val, elem.Kind())
+	if unsignedBits {
+		val = unsignedValue(val, elem.Kind())
 	}
 	if err := setPrimitiveValue(elem, val); err != nil {
 		return err
@@ -118,7 +119,7 @@ func (s *unmarshalState) handleSlice(po reflect.Value, tc *tableContext, index i
 	po = sliceRec.Values[sliceRec.Index]
 
 	if isOldList {
-		if err := handleOldListLeaf(po, val, tc.uint32Bits); err != nil {
+		if err := handleOldListLeaf(po, val, tc.unsignedBits); err != nil {
 			return po, index, false, err
 		}
 	}
@@ -203,17 +204,42 @@ func (s *unmarshalState) handleStruct(po reflect.Value, tc *tableContext, index 
 	return po, index, false, nil
 }
 
-// storesUint32 reports an INT32 column holding UINT_32 values, whose upper half is stored as negative int32 bit patterns.
-func storesUint32(se *parquet.SchemaElement) bool {
-	return se.GetType() == parquet.Type_INT32 && annotation.UnsignedWidth(se.ConvertedType, se.LogicalType) == 32
+// storesUnsignedBits reports whether the unsigned annotation spans the physical integer.
+func storesUnsignedBits(se *parquet.SchemaElement) bool {
+	width := annotation.UnsignedWidth(se.ConvertedType, se.LogicalType)
+	return se.GetType() == parquet.Type_INT32 && width == 32 || se.GetType() == parquet.Type_INT64 && width == 64
 }
 
-// uint32Value reads a UINT_32 bit pattern as the number it stands for, so a wider numeric field does not sign-extend it.
-func uint32Value(val any, k reflect.Kind) any {
-	if v, ok := val.(int32); ok && k >= reflect.Int && k <= reflect.Float64 {
-		return uint32(v)
+// unsignedValue preserves raw physical fields and interprets the bits for numeric conversions.
+func unsignedValue(val any, k reflect.Kind) any {
+	switch v := val.(type) {
+	case int32:
+		if k != reflect.Int32 && k >= reflect.Int && k <= reflect.Float64 {
+			return uint32(v)
+		}
+	case int64:
+		if k != reflect.Int64 && k >= reflect.Int && k <= reflect.Float64 {
+			return uint64(v)
+		}
 	}
 	return val
+}
+
+func integerOutOfRange(dst, src reflect.Value) bool {
+	switch {
+	case dst.CanInt() && src.CanInt():
+		return dst.OverflowInt(src.Int())
+	case dst.CanInt() && src.CanUint():
+		n := src.Uint()
+		return n > math.MaxInt64 || dst.OverflowInt(int64(n))
+	case dst.CanUint() && src.CanInt():
+		n := src.Int()
+		return n < 0 || dst.OverflowUint(uint64(n))
+	case dst.CanUint() && src.CanUint():
+		return dst.OverflowUint(src.Uint())
+	default:
+		return false
+	}
 }
 
 func setPrimitiveValue(po reflect.Value, val any) error {
@@ -240,6 +266,9 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 		} else if !valueType.ConvertibleTo(poType) {
 			return fmt.Errorf("cannot convert value of type %v to type %v", valueType, poType)
 		} else {
+			if integerOutOfRange(po, value) {
+				return fmt.Errorf("integer value %v out of range for %v", val, poType)
+			}
 			value = value.Convert(poType)
 		}
 	}
@@ -279,8 +308,8 @@ func (s *unmarshalState) processValue(root reflect.Value, prefixIndex int, tc *t
 		case reflect.Struct:
 			po, index, done, err = s.handleStruct(po, tc, index, dl)
 		default:
-			if tc.uint32Bits {
-				val = uint32Value(val, po.Kind())
+			if tc.unsignedBits {
+				val = unsignedValue(val, po.Kind())
 			}
 			return setPrimitiveValue(po, val)
 		}

@@ -53,7 +53,7 @@ type tableContext struct {
 	schemaIndexs     []int
 	repetitionLevels []int32
 	definitionLevels []int32
-	uint32Bits       bool
+	unsignedBits     bool
 }
 
 func computeTableBounds(tableMap *map[string]*layout.Table, prefixPath string, bgn, end int) (map[string]*layout.Table, map[string]int, map[string]int, bool) {
@@ -128,7 +128,7 @@ func buildTableContext(path []string, sh *schema.SchemaHandler) (tableContext, e
 		}
 	}
 	if n := len(path); n > 0 {
-		tc.uint32Bits = storesUint32(sh.SchemaElements[tc.schemaIndexs[n-1]])
+		tc.unsignedBits = storesUnsignedBits(sh.SchemaElements[tc.schemaIndexs[n-1]])
 	}
 	return tc, nil
 }
