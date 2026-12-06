@@ -579,7 +579,7 @@ func TestUnmarshal_ErrorHandling_TypeConversion(t *testing.T) {
 	// instead of panicking.
 
 	type DestStruct struct {
-		Field int `parquet:"name=field, type=INT64"`
+		Field int64 `parquet:"name=field, type=INT64"`
 	}
 
 	// Create a schema handler for the destination struct

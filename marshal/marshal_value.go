@@ -20,7 +20,7 @@ func marshalPrimitiveValue(node *Node, res map[string]*layout.Table, schemaHandl
 	if node.Val.IsValid() {
 		v = node.Val.Interface()
 	}
-	val, err := types.InterfaceToParquetType(v, se.Type)
+	val, err := types.InterfaceToParquetTypeWithLogical(v, se.Type, se.ConvertedType, se.LogicalType)
 	if err != nil {
 		return fmt.Errorf("convert value for %s: %w", node.PathMap.Path, err)
 	}

@@ -2593,3 +2593,99 @@ func TestConvertValue_TextBytesRenderAsString(t *testing.T) {
 		})
 	}
 }
+
+// statusUint8 marshals itself wherever a column passes it through unconverted.
+type statusUint8 uint8
+
+func (s statusUint8) MarshalText() ([]byte, error) { return fmt.Appendf(nil, "S%d", uint8(s)), nil }
+
+// TestConvertValueIntegerKinds pins that a fixed-size Go integer of any kind renders as its column's physical value would.
+func TestConvertValueIntegerKinds(t *testing.T) {
+	int32T, int64T := parquet.TypePtr(parquet.Type_INT32), parquet.TypePtr(parquet.Type_INT64)
+	ct := parquet.ConvertedTypePtr
+	two := int32(2)
+	element := func(pT *parquet.Type, cT *parquet.ConvertedType, lT *parquet.LogicalType) *parquet.SchemaElement {
+		se := &parquet.SchemaElement{Type: pT, ConvertedType: cT, LogicalType: lT}
+		if cT != nil && *cT == parquet.ConvertedType_DECIMAL {
+			se.Precision, se.Scale = &two, &two
+		}
+		return se
+	}
+
+	testCases := []struct {
+		name        string
+		value       any
+		se          *parquet.SchemaElement
+		interpreted any
+		raw         any
+		errMsg      string
+	}{
+		{name: "int16 at DECIMAL", value: int16(256), se: element(int32T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: json.Number("2.56"), raw: int16(256)},
+		{name: "uint32 at INT64 DECIMAL", value: uint32(256), se: element(int64T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: json.Number("2.56"), raw: uint32(256)},
+		{name: "int64 at INT32 DATE", value: int64(19723), se: element(int32T, nil, &parquet.LogicalType{DATE: parquet.NewDateType()}), interpreted: "2024-01-01", raw: int64(19723)},
+		{name: "int32 at INT64 TIMESTAMP_MILLIS", value: int32(7), se: element(int64T, ct(parquet.ConvertedType_TIMESTAMP_MILLIS), nil), interpreted: "1970-01-01T00:00:00.007Z", raw: int32(7)},
+		{name: "uint8 at UINT_8", value: uint8(200), se: element(int32T, ct(parquet.ConvertedType_UINT_8), nil), interpreted: uint8(200), raw: uint8(200)},
+		{name: "uint32 at UINT_32", value: uint32(math.MaxUint32), se: element(int32T, ct(parquet.ConvertedType_UINT_32), nil), interpreted: uint32(math.MaxUint32), raw: int32(-1)},
+		{name: "uint64 at INTEGER(64,false)", value: uint64(math.MaxUint64), se: element(int64T, nil, createIntegerLogicalType(64, false)), interpreted: uint64(math.MaxUint64), raw: int64(-1)},
+		{name: "int16 at INT_32 passes through as itself", value: int16(-3), se: element(int32T, ct(parquet.ConvertedType_INT_32), nil), interpreted: int16(-3), raw: int16(-3)},
+		{name: "marshaler kept at unannotated INT32", value: statusUint8(3), se: element(int32T, nil, nil), interpreted: statusUint8(3), raw: statusUint8(3)},
+		{
+			name: "int16 above UINT_8", value: int16(300), se: element(int32T, ct(parquet.ConvertedType_UINT_8), nil), interpreted: uint8(44), raw: int16(300),
+			errMsg: "UINT_8: value cannot be rendered: value 300 is out of range",
+		},
+		{
+			name: "int64 beyond unannotated INT32", value: int64(1<<32 + 5), se: element(int32T, nil, nil), interpreted: int32(5), raw: int32(5),
+			errMsg: "INT32: value cannot be rendered: value 4294967301 is out of range",
+		},
+		{
+			name: "int64 beyond INT32 DECIMAL renders the truncation", value: int64(1<<32 + 5), se: element(int32T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: json.Number("0.05"), raw: int32(5),
+			errMsg: "INT32: value cannot be rendered: value 4294967301 is out of range",
+		},
+		{
+			name: "range outranks the narrow annotation", value: int64(1<<32 + 300), se: element(int32T, ct(parquet.ConvertedType_UINT_8), nil), interpreted: uint8(44), raw: int32(300),
+			errMsg: "INT32: value cannot be rendered: value 4294967596 is out of range",
+		},
+		{
+			name: "uint32 beyond unannotated INT32", value: uint32(math.MaxUint32), se: element(int32T, nil, nil), interpreted: int32(-1), raw: int32(-1),
+			errMsg: "INT32: value cannot be rendered: value 4294967295 is out of range",
+		},
+		{name: "int is a wrong type and passes through", value: int(256), se: element(int32T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: int(256), raw: int(256)},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for mode, want := range map[ValueMode]any{ValueModeInterpreted: tc.interpreted, ValueModeRaw: tc.raw} {
+				got, err := ConvertValue(tc.value, tc.se, WithValueMode(mode))
+				require.Equal(t, want, got, "%v mode", mode)
+				if tc.errMsg == "" {
+					require.NoError(t, err, "%v mode", mode)
+					continue
+				}
+				require.ErrorIs(t, err, ErrUnrenderable, "%v mode", mode)
+				require.EqualError(t, err, tc.errMsg, "%v mode", mode)
+			}
+			require.Equal(t, tc.interpreted, ConvertToJSONType(tc.value, tc.se))
+		})
+	}
+}
+
+// TestConvertValueIntegerKindsRawRoundTrip pins that raw output for an unsigned upper half is what the raw scan reads back.
+func TestConvertValueIntegerKindsRawRoundTrip(t *testing.T) {
+	testCases := map[string]struct {
+		value any
+		pT    parquet.Type
+		cT    parquet.ConvertedType
+	}{
+		"uint32 at UINT_32": {value: uint32(math.MaxUint32), pT: parquet.Type_INT32, cT: parquet.ConvertedType_UINT_32},
+		"uint64 at UINT_64": {value: uint64(math.MaxUint64), pT: parquet.Type_INT64, cT: parquet.ConvertedType_UINT_64},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			se := &parquet.SchemaElement{Type: &tc.pT, ConvertedType: &tc.cT}
+			rendered, err := ConvertValue(tc.value, se, WithValueMode(ValueModeRaw))
+			require.NoError(t, err)
+			scanned, err := StrToParquetTypeWithLogical(fmt.Sprint(rendered), &tc.pT, &tc.cT, nil, 0, 0, WithValueMode(ValueModeRaw))
+			require.NoError(t, err)
+			require.Equal(t, rendered, scanned)
+		})
+	}
+}

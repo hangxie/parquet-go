@@ -67,15 +67,8 @@ func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 
 		} else if item.GoType.Kind() == reflect.Map {
 			createMapSchema(item, &stack, &schemaElements, &infos)
-		} else {
-			schema, err := common.NewSchemaElementFromTagMap(item.Info)
-			if err != nil {
-				return nil, fmt.Errorf("create schema from tag map: %w", err)
-			}
-			schemaElements = append(schemaElements, schema)
-			newInfo := &common.Tag{}
-			common.DeepCopy(item.Info, newInfo)
-			infos = append(infos, newInfo)
+		} else if err := createLeafSchema(item, &schemaElements, &infos); err != nil {
+			return nil, err
 		}
 	}
 
@@ -121,6 +114,31 @@ func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 		return nil, fmt.Errorf("validate column names: %w", err)
 	}
 	return res, nil
+}
+
+// createLeafSchema adds a primitive column, refusing int, uint and uintptr because their size depends on the platform.
+func createLeafSchema(item *Item, schemaElements *[]*parquet.SchemaElement, infos *[]*common.Tag) error {
+	// A repeated field's elements reach here still behind their pointer, and type P *P never stops being one.
+	leaf := item.GoType
+	for seen := map[reflect.Type]bool{}; leaf.Kind() == reflect.Pointer; leaf = leaf.Elem() {
+		if seen[leaf] {
+			return fmt.Errorf("field [%s]: %v points to itself", item.Info.InName, item.GoType)
+		}
+		seen[leaf] = true
+	}
+	switch leaf.Kind() {
+	case reflect.Int, reflect.Uint, reflect.Uintptr:
+		return fmt.Errorf("field [%s]: %v has a platform-dependent size, use a fixed-size integer type such as int32 or int64", item.Info.InName, leaf)
+	}
+	schema, err := common.NewSchemaElementFromTagMap(item.Info)
+	if err != nil {
+		return fmt.Errorf("create schema from tag map: %w", err)
+	}
+	*schemaElements = append(*schemaElements, schema)
+	newInfo := &common.Tag{}
+	common.DeepCopy(item.Info, newInfo)
+	*infos = append(*infos, newInfo)
+	return nil
 }
 
 // NewSchemaHandlerFromSchemaList creates a schema handler without validating the schema tree.

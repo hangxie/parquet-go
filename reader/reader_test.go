@@ -733,6 +733,24 @@ func TestNewParquetReader_DefaultNP(t *testing.T) {
 	require.Equal(t, int64(4), pr.np)
 }
 
+// TestNewParquetReader_PlatformSizedField pins that a struct with an int field cannot be read into, as it cannot be written from.
+func TestNewParquetReader_PlatformSizedField(t *testing.T) {
+	type stored struct {
+		Age int32 `parquet:"name=age, type=INT32"`
+	}
+	type row struct {
+		Age int `parquet:"name=age, type=INT32"`
+	}
+	fw := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(stored))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(t.Context(), stored{Age: 7}))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	_, err = NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(row))
+	require.ErrorContains(t, err, "field [Age]: int has a platform-dependent size")
+}
+
 func TestNewParquetReader_OptionValidation(t *testing.T) {
 	tests := []struct {
 		name   string

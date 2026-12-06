@@ -1746,6 +1746,95 @@ func TestRoundTrip_NamedTypesMatchBuiltins(t *testing.T) {
 	})
 }
 
+// integerKindRow holds each column in its physical type; TestRoundTrip_IntegerKindsMatchColumnTypes rebuilds it with other kinds.
+type integerKindRow struct {
+	I8   int32 `parquet:"name=i8, type=INT32, convertedtype=INT_8"`
+	I16  int32 `parquet:"name=i16, type=INT32, convertedtype=DECIMAL, precision=4, scale=2"`
+	U8   int32 `parquet:"name=u8, type=INT32, convertedtype=UINT_8"`
+	U16  int32 `parquet:"name=u16, type=INT32, logicaltype=DATE"`
+	U32  int32 `parquet:"name=u32, type=INT32, convertedtype=UINT_32"`
+	I64  int32 `parquet:"name=i64, type=INT32, convertedtype=TIME_MILLIS"`
+	I32  int64 `parquet:"name=i32, type=INT64, convertedtype=TIMESTAMP_MILLIS"`
+	U64  int64 `parquet:"name=u64, type=INT64, convertedtype=UINT_64"`
+	U32W int64 `parquet:"name=u32w, type=INT64, convertedtype=DECIMAL, precision=18, scale=2"`
+}
+
+// TestRoundTrip_IntegerKindsMatchColumnTypes checks that fixed-size integers of other kinds write, read and render as the column's own type.
+func TestRoundTrip_IntegerKindsMatchColumnTypes(t *testing.T) {
+	kinds := []reflect.Type{
+		reflect.TypeFor[int8](), reflect.TypeFor[int16](), reflect.TypeFor[uint8](), reflect.TypeFor[uint16](), reflect.TypeFor[uint32](),
+		reflect.TypeFor[int64](), reflect.TypeFor[int32](), reflect.TypeFor[uint64](), reflect.TypeFor[uint32](),
+	}
+	columnType := reflect.TypeFor[integerKindRow]()
+	fields := make([]reflect.StructField, columnType.NumField())
+	for i := range fields {
+		fields[i] = columnType.Field(i)
+		fields[i].Type = kinds[i]
+	}
+	kindType := reflect.StructOf(fields)
+
+	columnRows := []integerKindRow{
+		{I8: -5, I16: -1234, U8: 200, U16: 19723, U32: -1, I64: 3723004, I32: 7, U64: -1, U32W: 256},
+		{I8: 127, I16: 9999, U8: 0, U16: 0, U32: 1 << 30, I64: 0, I32: -7, U64: 1 << 40, U32W: 0},
+	}
+	columnAny := make([]any, len(columnRows))
+	kindAny := make([]any, len(columnRows))
+	for i, row := range columnRows {
+		columnAny[i] = row
+		src, dst := reflect.ValueOf(row), reflect.New(kindType).Elem()
+		for f := range fields {
+			// Convert keeps the bit pattern, so -1 at UINT_32 becomes the uint32 it stands for.
+			dst.Field(f).Set(src.Field(f).Convert(kinds[f]))
+		}
+		kindAny[i] = dst.Interface()
+	}
+
+	writeRows := func(obj any, rows []any) []byte {
+		fw := buffer.NewBufferWriter()
+		pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, obj)
+		require.NoError(t, err)
+		for _, row := range rows {
+			require.NoError(t, pw.WriteWithContext(t.Context(), row))
+		}
+		require.NoError(t, pw.WriteStopWithContext(t.Context()))
+		return fw.Bytes()
+	}
+	columnFile := writeRows(new(integerKindRow), columnAny)
+	kindFile := writeRows(reflect.New(kindType).Interface(), kindAny)
+
+	t.Run("write", func(t *testing.T) {
+		require.Equal(t, columnFile, kindFile)
+	})
+
+	t.Run("read", func(t *testing.T) {
+		pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(kindFile), reflect.New(kindType).Interface())
+		require.NoError(t, err)
+		defer func() { _ = pr.ReadStop() }()
+		got := reflect.New(reflect.SliceOf(kindType))
+		got.Elem().Set(reflect.MakeSlice(reflect.SliceOf(kindType), len(kindAny), len(kindAny)))
+		require.NoError(t, pr.ReadWithContext(t.Context(), got.Interface()))
+		for i, want := range kindAny {
+			require.Equal(t, want, got.Elem().Index(i).Interface())
+		}
+	})
+
+	t.Run("convert to JSON friendly", func(t *testing.T) {
+		sh, err := schema.NewSchemaHandlerFromStruct(new(integerKindRow))
+		require.NoError(t, err)
+		for i := range columnAny {
+			want, err := marshal.ConvertToJSONFriendly(columnAny[i], sh)
+			require.NoError(t, err)
+			got, err := marshal.ConvertToJSONFriendly(kindAny[i], sh)
+			require.NoError(t, err)
+			wantJSON, err := json.Marshal(want)
+			require.NoError(t, err)
+			gotJSON, err := json.Marshal(got)
+			require.NoError(t, err)
+			require.JSONEq(t, string(wantJSON), string(gotJSON))
+		}
+	})
+}
+
 // TestRoundTrip_UINT32IntoWiderField pins that a UINT_32 read into a wider field is the number written, not its sign extension.
 func TestRoundTrip_UINT32IntoWiderField(t *testing.T) {
 	type row struct {

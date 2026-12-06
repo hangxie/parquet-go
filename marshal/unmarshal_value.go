@@ -231,6 +231,10 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 	poType := po.Type()
 	valueType := value.Type()
 	if poType != valueType {
+		switch poType.Kind() {
+		case reflect.Int, reflect.Uint, reflect.Uintptr:
+			return fmt.Errorf("cannot read %v into %v: its size depends on the platform, use a fixed-size integer type", valueType, poType)
+		}
 		if valueType.Kind() == reflect.String && poType.Kind() == reflect.Slice && poType.Elem().Kind() == reflect.Uint8 {
 			value = reflect.ValueOf([]byte(value.String()))
 		} else if !valueType.ConvertibleTo(poType) {

@@ -3,6 +3,7 @@ package schema
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -439,6 +440,87 @@ func TestNewSchemaHandlerFromStruct_VariantCompressionLevel(t *testing.T) {
 	require.Equal(t, parquet.CompressionCodec_ZSTD, *sh.Infos[3].CompressionCodec)
 	require.NotNil(t, sh.Infos[3].CompressionLevel)
 	require.Equal(t, 3, *sh.Infos[3].CompressionLevel)
+}
+
+// selfPointer is a pointer whose element is itself, which unwrapping never gets past.
+type selfPointer *selfPointer
+
+// TestNewSchemaHandlerFromStruct_SelfPointer pins that a self-referential pointer field is reported rather than unwrapped forever.
+func TestNewSchemaHandlerFromStruct_SelfPointer(t *testing.T) {
+	type row struct {
+		V selfPointer `parquet:"name=v, type=INT32"`
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewSchemaHandlerFromStruct(new(row))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "field [V]: schema.selfPointer points to itself")
+	case <-time.After(5 * time.Second):
+		t.Fatal("schema construction did not return")
+	}
+}
+
+// TestNewSchemaHandlerFromStruct_PlatformSizedIntegers pins that int, uint and uintptr are refused wherever a column would hold one.
+func TestNewSchemaHandlerFromStruct_PlatformSizedIntegers(t *testing.T) {
+	type count int
+	type inner struct {
+		N int `parquet:"name=n, type=INT64"`
+	}
+	testCases := map[string]struct {
+		obj    any
+		errMsg string
+	}{
+		"int": {obj: new(struct {
+			V int `parquet:"name=v, type=INT64"`
+		}), errMsg: "field [V]: int has a platform-dependent size"},
+		"named int": {obj: new(struct {
+			V count `parquet:"name=v, type=INT32"`
+		}), errMsg: "field [V]: schema.count has a platform-dependent size"},
+		"uint": {obj: new(struct {
+			V uint `parquet:"name=v, type=INT64"`
+		}), errMsg: "field [V]: uint has a platform-dependent size"},
+		"uintptr": {obj: new(struct {
+			V uintptr `parquet:"name=v, type=INT64"`
+		}), errMsg: "field [V]: uintptr has a platform-dependent size"},
+		"optional": {obj: new(struct {
+			V *int `parquet:"name=v, type=INT64"`
+		}), errMsg: "field [V]: int has a platform-dependent size"},
+		"repeated": {obj: new(struct {
+			V []int `parquet:"name=v, type=INT64, repetitiontype=REPEATED"`
+		}), errMsg: "field [V]: int has a platform-dependent size"},
+		"repeated pointer": {obj: new(struct {
+			V []*int `parquet:"name=v, type=INT32, repetitiontype=REPEATED"`
+		}), errMsg: "field [V]: int has a platform-dependent size"},
+		"list element": {obj: new(struct {
+			V []uint `parquet:"name=v, type=LIST, valuetype=INT64"`
+		}), errMsg: "field [Element]: uint has a platform-dependent size"},
+		"map key": {obj: new(struct {
+			V map[int]string `parquet:"name=v, type=MAP, keytype=INT64, valuetype=BYTE_ARRAY"`
+		}), errMsg: "field [Key]: int has a platform-dependent size"},
+		"map value": {obj: new(struct {
+			V map[string]int `parquet:"name=v, type=MAP, keytype=BYTE_ARRAY, valuetype=INT64"`
+		}), errMsg: "field [Value]: int has a platform-dependent size"},
+		"nested": {obj: new(struct {
+			V inner `parquet:"name=v"`
+		}), errMsg: "field [N]: int has a platform-dependent size"},
+		"untagged is not a column": {obj: new(struct {
+			V int32 `parquet:"name=v, type=INT32"`
+			N int
+		})},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewSchemaHandlerFromStruct(tc.obj)
+			if tc.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.errMsg)
+		})
+	}
 }
 
 func TestNewSchemaHandlerFromStruct_ByteArraySlice(t *testing.T) {

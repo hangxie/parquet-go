@@ -28,6 +28,15 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 	wl := WideList{}
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), int32(-1), true))
 	require.Equal(t, []uint64{4294967295}, wl.Array)
+
+	// A platform-sized element is refused, as a scalar field is
+	type IntList struct {
+		Array []int
+	}
+	il := IntList{}
+	err := handleOldListLeaf(reflect.ValueOf(&il).Elem(), int32(1), false)
+	require.EqualError(t, err, "cannot read int32 into int: its size depends on the platform, use a fixed-size integer type")
+	require.Empty(t, il.Array)
 }
 
 func TestSetPrimitiveValue_ComplexTypes(t *testing.T) {
@@ -117,6 +126,17 @@ func TestSetPrimitiveValue_Errors(t *testing.T) {
 	err = setPrimitiveValue(v2, "not a bool")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot convert value of type")
+
+	// Platform-sized integers are refused even though the value would convert
+	var i int
+	err = setPrimitiveValue(reflect.ValueOf(&i).Elem(), int64(7))
+	require.EqualError(t, err, "cannot read int64 into int: its size depends on the platform, use a fixed-size integer type")
+	var u uint
+	err = setPrimitiveValue(reflect.ValueOf(&u).Elem(), int32(7))
+	require.EqualError(t, err, "cannot read int32 into uint: its size depends on the platform, use a fixed-size integer type")
+	var p uintptr
+	err = setPrimitiveValue(reflect.ValueOf(&p).Elem(), int64(7))
+	require.ErrorContains(t, err, "cannot read int64 into uintptr")
 }
 
 func TestStoresUint32(t *testing.T) {
