@@ -18,8 +18,16 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 
 	// Test direct call to handleOldListLeaf
 	ol := OldList{Array: []int32{}}
-	handleOldListLeaf(reflect.ValueOf(&ol).Elem(), int32(42))
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), int32(42), false))
 	require.Equal(t, []int32{42}, ol.Array)
+
+	// A UINT_32 element is the unsigned number in a wider slice, as a scalar field's value is
+	type WideList struct {
+		Array []uint64
+	}
+	wl := WideList{}
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), int32(-1), true))
+	require.Equal(t, []uint64{4294967295}, wl.Array)
 }
 
 func TestSetPrimitiveValue_ComplexTypes(t *testing.T) {
@@ -51,7 +59,7 @@ func TestSetByteSliceValue_Error(t *testing.T) {
 
 func TestHandleOldListLeaf_EdgeCases(t *testing.T) {
 	// Not a struct
-	handleOldListLeaf(reflect.ValueOf(123), 456)
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(123), 456, false))
 
 	// Struct with 2 fields
 	type TwoFields struct {
@@ -59,7 +67,7 @@ func TestHandleOldListLeaf_EdgeCases(t *testing.T) {
 		Other int
 	}
 	tf := TwoFields{}
-	handleOldListLeaf(reflect.ValueOf(&tf).Elem(), int32(1))
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&tf).Elem(), int32(1), false))
 	require.Empty(t, tf.Array)
 
 	// Struct with wrong field name
@@ -67,7 +75,7 @@ func TestHandleOldListLeaf_EdgeCases(t *testing.T) {
 		NotArray []int32
 	}
 	wn := WrongName{}
-	handleOldListLeaf(reflect.ValueOf(&wn).Elem(), int32(1))
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&wn).Elem(), int32(1), false))
 	require.Empty(t, wn.NotArray)
 
 	// Struct with non-slice array field
@@ -75,8 +83,16 @@ func TestHandleOldListLeaf_EdgeCases(t *testing.T) {
 		Array int
 	}
 	ns := NotSlice{}
-	handleOldListLeaf(reflect.ValueOf(&ns).Elem(), int32(1))
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ns).Elem(), int32(1), false))
 	require.Equal(t, 0, ns.Array)
+
+	// An element the field cannot hold is reported, not appended
+	type StringList struct {
+		Array []string
+	}
+	sl := StringList{}
+	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&sl).Elem(), true, false), "cannot convert value of type bool to type string")
+	require.Empty(t, sl.Array)
 }
 
 func TestSetPrimitiveValue_Errors(t *testing.T) {
@@ -101,6 +117,40 @@ func TestSetPrimitiveValue_Errors(t *testing.T) {
 	err = setPrimitiveValue(v2, "not a bool")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot convert value of type")
+}
+
+func TestStoresUint32(t *testing.T) {
+	int32T, int64T := parquet.TypePtr(parquet.Type_INT32), parquet.TypePtr(parquet.Type_INT64)
+	integer := func(width int8, signed bool) *parquet.LogicalType {
+		return &parquet.LogicalType{INTEGER: &parquet.IntType{BitWidth: width, IsSigned: signed}}
+	}
+	testCases := map[string]struct {
+		se   *parquet.SchemaElement
+		want bool
+	}{
+		"UINT_32":                     {se: &parquet.SchemaElement{Type: int32T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_32)}, want: true},
+		"INTEGER(32,false)":           {se: &parquet.SchemaElement{Type: int32T, LogicalType: integer(32, false)}, want: true},
+		"INTEGER(32,true)":            {se: &parquet.SchemaElement{Type: int32T, LogicalType: integer(32, true)}},
+		"INTEGER(16,false)":           {se: &parquet.SchemaElement{Type: int32T, LogicalType: integer(16, false)}},
+		"logical wins over converted": {se: &parquet.SchemaElement{Type: int32T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_32), LogicalType: integer(32, true)}},
+		"DATE over UINT_32":           {se: &parquet.SchemaElement{Type: int32T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_32), LogicalType: &parquet.LogicalType{DATE: parquet.NewDateType()}}},
+		"UINT_64 on INT64":            {se: &parquet.SchemaElement{Type: int64T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_64)}},
+		"unannotated INT32":           {se: &parquet.SchemaElement{Type: int32T}},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, storesUint32(tc.se))
+		})
+	}
+}
+
+func TestUint32Value(t *testing.T) {
+	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Uint64))
+	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Int64))
+	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Float64))
+	// An interface keeps the stored value, and anything but an int32 is left alone.
+	require.Equal(t, int32(-1), uint32Value(int32(-1), reflect.Interface))
+	require.Equal(t, int64(-1), uint32Value(int64(-1), reflect.Uint64))
 }
 
 func TestIsOldListFormat(t *testing.T) {

@@ -328,6 +328,8 @@ Readers check footer tree completeness even when a struct, JSON schema, or schem
 | `BYTE_ARRAY` | `string` |
 | `FIXED_LEN_BYTE_ARRAY` | `string` |
 
+Reading a `UINT_32` column into a wider field, such as `uint64` or `int64`, gives the unsigned number rather than its sign extension. An `any` field has no width to read into, so it gets the stored `int32`, which writes back unchanged.
+
 ### Logical Types
 
 | Logical Type | Primitive Type | Go Type |
