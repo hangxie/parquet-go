@@ -13,6 +13,23 @@ This document defines expectations for contributors to the parquet-go library pr
 
 ---
 
+## Neighbouring Parquet Libraries and Tools
+
+When asked to “check how other libraries deal with it”, use the readers, writers, and APIs below as the comparison set. Pick the operations relevant to the question and use the same values and schemas across implementations. Record the version, entry point, and observed result. A requested read schema, a cast after reading, and a low-level physical read can produce different results even with the same underlying library. See the [parquet-tools compatibility notes](https://github.com/hangxie/parquet-tools/blob/main/compatibility.md).
+
+| Library or tool | Reader, writer, or API to compare |
+|---|---|
+| Apache Arrow C++ and PyArrow | Compare the physical column reader (or `parquet-reader` CLI) with PyArrow’s `parquet.read_table` and `parquet.write_table`. |
+| Apache parquet-java and Spark | Use `parquet cat` for the Java CLI and Spark’s DataFrame reader and writer for typed data. Specify the requested schema and vectorized reader setting when relevant. |
+| Apache arrow-rs | Use the Rust Parquet reader and writer, or exercise its Arrow path through DataFusion. Identify SQL casts separately. |
+| DuckDB | Use `read_parquet` for scans and `COPY ... TO ... (FORMAT PARQUET)` for writes. |
+| hyparquet | Use `parquetReadObjects` for JavaScript reads and the companion `hyparquet-writer` package for writes. |
+| Polars | Use native `read_parquet`, `scan_parquet`, and `write_parquet`. Identify runs that select PyArrow. |
+| pandas and fastparquet | Record the Parquet engine used by `read_parquet` or `to_parquet`. For casts, record whether the destination dtype is NumPy- or Arrow-backed. Use fastparquet directly when comparing that engine. |
+| Python parquet-tools | Use `parquet-tools show` to compare CLI display with PyArrow’s decoded values. |
+
+---
+
 ## Go Engineering Standards
 
 - Follow idiomatic Go style; run `gofumpt`/`goimports` on changes.
