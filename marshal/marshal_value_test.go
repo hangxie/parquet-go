@@ -168,3 +168,47 @@ func TestMarshalUnknown(t *testing.T) {
 		require.Contains(t, err.Error(), "nil value")
 	})
 }
+
+// TestMarshalIntegerRange pins that a struct writes only an integer its annotated column holds, rather than truncating it.
+func TestMarshalIntegerRange(t *testing.T) {
+	testCases := []struct {
+		name   string
+		value  any
+		tag    string
+		stored any
+		errMsg string
+	}{
+		{name: "int16 at INT32", value: int16(-5), tag: "type=INT32", stored: int32(-5)},
+		{name: "uint32 at INT64", value: uint32(5), tag: "type=INT64", stored: int64(5)},
+		{name: "int64 at INT32", value: int64(5), tag: "type=INT32", stored: int32(5)},
+		{name: "int64 beyond INT32", value: int64(1<<32 + 5), tag: "type=INT32", errMsg: "INT32 value 4294967301 is out of range"},
+		{name: "uint64 beyond INT64", value: uint64(1<<63 + 1), tag: "type=INT64", errMsg: "INT64 value 9223372036854775809 is out of range"},
+		{name: "uint64 at UINT_64", value: uint64(1<<63 + 1), tag: "type=INT64, convertedtype=UINT_64", stored: int64(-1<<63 + 1)},
+		{name: "uint32 beyond INT32", value: uint32(1 << 31), tag: "type=INT32", errMsg: "INT32 value 2147483648 is out of range"},
+		{name: "uint32 at UINT_32", value: uint32(1 << 31), tag: "type=INT32, convertedtype=UINT_32", stored: int32(-1 << 31)},
+		{name: "int32 above UINT_8", value: int32(256), tag: "type=INT32, convertedtype=UINT_8", errMsg: "UINT_8 value 256 is out of range"},
+		{name: "int16 above INTEGER(8,true)", value: int16(128), tag: "type=INT32, logicaltype=INTEGER, logicaltype.bitwidth=8, logicaltype.issigned=true", errMsg: "INT_8 value 128 is out of range"},
+		{name: "int held in any", value: any(int(5)), tag: "type=INT64", errMsg: "convert int to int64: its size depends on the platform"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fieldType := reflect.TypeOf(tc.value)
+			if tc.name == "int held in any" {
+				fieldType = reflect.TypeFor[any]()
+			}
+			rowType := reflect.StructOf([]reflect.StructField{{Name: "V", Type: fieldType, Tag: reflect.StructTag(`parquet:"name=v, ` + tc.tag + `"`)}})
+			row := reflect.New(rowType).Elem()
+			row.Field(0).Set(reflect.ValueOf(tc.value))
+			sh, err := schema.NewSchemaHandlerFromStruct(reflect.New(rowType).Interface())
+			require.NoError(t, err)
+
+			tables, err := Marshal([]any{row.Interface()}, sh)
+			if tc.errMsg != "" {
+				require.ErrorContains(t, err, tc.errMsg)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []any{tc.stored}, (*tables)[common.ParGoRootInName+common.ParGoPathDelimiter+"V"].Values)
+		})
+	}
+}

@@ -22,7 +22,12 @@ import (
 // and measured in neither mode. The Reading Values section of the README has the rest.
 func ConvertValue(val any, se *parquet.SchemaElement, opts ...ValueOption) (any, error) {
 	cfg := resolveValueConfig(opts)
-	rendered, err := convertValue(val, se, cfg)
+	// Only a Go integer of another kind than the column's takes the longer way round.
+	convert := convertValue
+	if se != nil && needsColumnInteger(val, se.Type) {
+		convert = convertIntegerKind
+	}
+	rendered, err := convert(val, se, cfg)
 	if err == nil && cfg.EnforceUTF8 && val != nil {
 		err = cfg.validateTextUTF8(val, se.ConvertedType, se.LogicalType)
 	}
@@ -38,7 +43,11 @@ func ConvertValue(val any, se *parquet.SchemaElement, opts ...ValueOption) (any,
 func ConvertToJSONType(val any, se *parquet.SchemaElement, opts ...ValueOption) any {
 	cfg := resolveValueConfig(opts)
 	cfg.Mode = ValueModeInterpreted
-	rendered, _ := convertValue(val, se, cfg)
+	convert := convertValue
+	if se != nil && needsColumnInteger(val, se.Type) {
+		convert = convertIntegerKind
+	}
+	rendered, _ := convert(val, se, cfg)
 	return rendered
 }
 

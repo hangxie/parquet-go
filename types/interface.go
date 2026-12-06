@@ -15,36 +15,6 @@ func convertToBool(src any) (any, error) {
 	return rv.Bool(), nil
 }
 
-func convertToInt32(src any) (any, error) {
-	rv := reflect.ValueOf(src)
-	if !rv.IsValid() {
-		return nil, fmt.Errorf("convert %T to int32", src)
-	}
-	switch rv.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return int32(rv.Int()), nil
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return int32(rv.Uint()), nil
-	default:
-		return nil, fmt.Errorf("convert %T to int32", src)
-	}
-}
-
-func convertToInt64(src any) (any, error) {
-	rv := reflect.ValueOf(src)
-	if !rv.IsValid() {
-		return nil, fmt.Errorf("convert %T to int64", src)
-	}
-	switch rv.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return rv.Int(), nil
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return int64(rv.Uint()), nil
-	default:
-		return nil, fmt.Errorf("convert %T to int64", src)
-	}
-}
-
 func convertToFloat32(src any) (any, error) {
 	rv := reflect.ValueOf(src)
 	if !rv.IsValid() || (rv.Kind() != reflect.Float32 && rv.Kind() != reflect.Float64) {
@@ -77,7 +47,18 @@ func convertToString(src any) (any, error) {
 	return nil, fmt.Errorf("convert %T to string", src)
 }
 
+// InterfaceToParquetType converts a Go value to its column's physical type, taking an unsigned integer as the bit pattern it fits.
 func InterfaceToParquetType(src any, pT *parquet.Type) (any, error) {
+	return interfaceToParquetType(src, pT, nil, nil, false)
+}
+
+// InterfaceToParquetTypeWithLogical is InterfaceToParquetType checking an integer against the range its annotated column holds.
+func InterfaceToParquetTypeWithLogical(src any, pT *parquet.Type, cT *parquet.ConvertedType, lT *parquet.LogicalType) (any, error) {
+	return interfaceToParquetType(src, pT, cT, lT, true)
+}
+
+// interfaceToParquetType converts a Go value, checking an integer against the annotation when annotated says there is one to check.
+func interfaceToParquetType(src any, pT *parquet.Type, cT *parquet.ConvertedType, lT *parquet.LogicalType, annotated bool) (any, error) {
 	if src == nil || pT == nil {
 		return src, nil
 	}
@@ -85,10 +66,8 @@ func InterfaceToParquetType(src any, pT *parquet.Type) (any, error) {
 	switch *pT {
 	case parquet.Type_BOOLEAN:
 		return convertToBool(src)
-	case parquet.Type_INT32:
-		return convertToInt32(src)
-	case parquet.Type_INT64:
-		return convertToInt64(src)
+	case parquet.Type_INT32, parquet.Type_INT64:
+		return physicalInteger(src, *pT, cT, lT, annotated)
 	case parquet.Type_FLOAT:
 		return convertToFloat32(src)
 	case parquet.Type_DOUBLE:
