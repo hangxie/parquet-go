@@ -1478,3 +1478,59 @@ func TestSetSchemaHandlerFromJSONReplacesCachedRowType(t *testing.T) {
 		require.Equal(t, reflect.TypeOf(projection.want), pr.ObjType)
 	}
 }
+
+func TestReaderInferredSiblingNames(t *testing.T) {
+	type record struct {
+		Lower  int32 `parquet:"name=foo, type=INT32"`
+		Upper  int32 `parquet:"name=Foo, type=INT32"`
+		Suffix int32 `parquet:"name=Foo_1, type=INT32"`
+	}
+	ctx := context.Background()
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterWithContext(ctx, writerfile.NewWriterFile(&buf), new(record))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(ctx, record{11, 22, 33}))
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+
+	pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes()), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pr.ReadStopWithContext(ctx)) })
+	rows, err := pr.ReadByNumberWithContext(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	row := reflect.ValueOf(rows[0])
+	for i, name := range []string{"foo", "Foo", "Foo_1"} {
+		require.Equal(t, name, row.Type().Field(i).Tag.Get("json"))
+		require.Equal(t, int64(11*(i+1)), row.Field(i).Int())
+	}
+}
+
+func TestReaderProjectsPastDuplicateNames(t *testing.T) {
+	type record struct {
+		First  int32 `parquet:"name=first, type=INT32"`
+		Second int32 `parquet:"name=second, type=INT32"`
+		Bar    int32 `parquet:"name=Bar, type=INT32"`
+	}
+	ctx := t.Context()
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterWithContext(ctx, writerfile.NewWriterFile(&buf), new(record))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(ctx, record{1, 2, 3}))
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	data := rewriteFooter(t, buf.Bytes(), func(f *parquet.FileMetaData) {
+		for i := range 2 {
+			f.Schema[i+1].Name = "Foo"
+			f.RowGroups[0].Columns[i].MetaData.PathInSchema = []string{"Foo"}
+		}
+	})
+
+	type projection struct {
+		Bar int32 `parquet:"name=Bar, type=INT32"`
+	}
+	pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(data), new(projection))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pr.ReadStopWithContext(context.WithoutCancel(ctx))) })
+	rows, err := pr.ReadByNumberWithContext(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, []any{projection{Bar: 3}}, rows)
+}

@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"reflect"
+	"strconv"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/schematree"
@@ -160,20 +161,22 @@ func newSchemaHandlerFromSchemaList(schemas []*parquet.SchemaElement) *SchemaHan
 	schemaHandler := new(SchemaHandler)
 	schemaHandler.MapIndex = make(map[string]int32)
 	schemaHandler.IndexMap = make(map[int32]string)
-	schemaHandler.InPathToExPath = make(map[string]string)
-	schemaHandler.ExPathToInPath = make(map[string]string)
 	schemaHandler.SchemaElements = schemas
 
 	schemaHandler.Infos = make([]*common.Tag, len(schemas))
-	for i := range schemas {
-		name := schemas[i].GetName()
-		InName, ExName := common.StringToVariableName(name), name
+	for i, element := range schemas {
+		name := element.GetName()
 		schemaHandler.Infos[i] = &common.Tag{
-			InName: InName,
-			ExName: ExName,
+			InName: common.StringToVariableName(name),
+			ExName: name,
 		}
 	}
+	schemaHandler.childrenMap = schemaHandler.buildChildrenMap()
 	schemaHandler.normalizeListWrapperNames()
+	// The normalized List and Element fields are each an only child, so their names stay reserved.
+	for _, siblings := range schemaHandler.childrenMap {
+		schemaHandler.disambiguateSiblingNames(siblings)
+	}
 	schemaHandler.CreateInExMap()
 
 	// use DFS get path of schema
@@ -209,13 +212,44 @@ func newSchemaHandlerFromSchemaList(schemas []*parquet.SchemaElement) *SchemaHan
 	return schemaHandler
 }
 
+// disambiguateSiblingNames reserves existing field names before assigning suffixes to collisions.
+func (sh *SchemaHandler) disambiguateSiblingNames(siblings []int32) {
+	if len(siblings) < 2 {
+		return
+	}
+	owners := make(map[string]int32, len(siblings))
+	for _, idx := range siblings {
+		info := sh.Infos[idx]
+		if _, exists := owners[info.InName]; !exists || info.InName == info.ExName {
+			owners[info.InName] = idx
+		}
+	}
+	if len(owners) == len(siblings) {
+		return
+	}
+	nextSuffix := make(map[string]int)
+	for _, idx := range siblings {
+		info := sh.Infos[idx]
+		base := info.InName
+		if owners[base] == idx {
+			continue
+		}
+		for {
+			nextSuffix[base]++
+			name := base + "_" + strconv.Itoa(nextSuffix[base])
+			if _, used := owners[name]; !used {
+				owners[name] = idx
+				info.InName = name
+				break
+			}
+		}
+	}
+}
+
 // normalizeListWrapperNames gives three-level LIST wrappers the internal names List and Element.
 func (sh *SchemaHandler) normalizeListWrapperNames() {
 	// Writers may name the wrapper and element anything (Athena uses bag and
 	// array_element); keeping their external names lets footer paths still resolve.
-	if sh.childrenMap == nil {
-		sh.childrenMap = sh.buildChildrenMap()
-	}
 	for idx := range sh.SchemaElements {
 		if wrapperIdx, ok := sh.listWrapperIndex(int32(idx), sh.childrenMap); ok {
 			sh.Infos[wrapperIdx].InName = "List"

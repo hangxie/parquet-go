@@ -787,6 +787,10 @@ Reader types:
 | `ParquetReader` | Read rows into Go structs or inferred schemas |
 | `ColumnReader` | Read raw column values with repetition and definition levels |
 
+When a reader infers its schema or a writer takes `[]*parquet.SchemaElement`, each sibling column gets a distinct Go field name. If multiple file names map to the same Go name, an exact spelling keeps it. Otherwise, the first sibling in schema order keeps it. The others get the first available numeric suffix starting at `_1`. For example, `foo` and `Foo` become `Foo_1` and `Foo`, while `a-b` and `a45b` in that order become `A45b` and `A45b_1`.
+
+Inferred structs keep the original file names as JSON tags. The generated Go names are also the field names a schema-element writer expects and the components of internal paths accepted by `ReadColumnByPath`, `SkipRowsByPath`, and `ReadPartialByNumber`.
+
 For large files, read in chunks rather than loading all rows at once.
 
 ```go
