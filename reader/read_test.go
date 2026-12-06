@@ -1921,3 +1921,72 @@ func TestReadUint64Destinations(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOptionalVariantPointers(t *testing.T) {
+	type group[T any] struct {
+		V T `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	type row[T any] struct {
+		V T         `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+		G *group[T] `parquet:"name=g"`
+	}
+	null := types.Variant{Metadata: types.EncodeVariantMetadata(nil), Value: types.EncodeVariantNull()}
+	input := []row[any]{{G: &group[any]{}}, {V: null, G: &group[any]{V: null}}}
+	var buf bytes.Buffer
+	pw, err := writer.NewParquetWriterFromWriterWithContext(t.Context(), &buf, new(row[any]))
+	require.NoError(t, err)
+	for _, r := range input {
+		require.NoError(t, pw.WriteWithContext(t.Context(), r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	var decoded any
+	decodedRows := make([]row[*any], len(input))
+	rawRows := make([]row[*types.Variant], len(input))
+	for _, tc := range []struct {
+		name      string
+		dst, want any
+	}{
+		{"decoded", &decodedRows, &[]row[*any]{{G: &group[*any]{}}, {V: &decoded, G: &group[*any]{V: &decoded}}}},
+		{"raw", &rawRows, &[]row[*types.Variant]{{G: &group[*types.Variant]{}}, {V: &null, G: &group[*types.Variant]{V: &null}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := openPartialTypeFile(t, buf.Bytes())
+			require.NoError(t, pr.ReadWithContext(t.Context(), tc.dst))
+			require.Equal(t, tc.want, tc.dst)
+		})
+	}
+	decodedValues := make([]*any, len(input))
+	rawValues := make([]*types.Variant, len(input))
+	for _, tc := range []struct {
+		name      string
+		dst, want any
+	}{
+		{"partial column decoded", &decodedValues, &[]*any{nil, &decoded}},
+		{"partial column raw", &rawValues, &[]*types.Variant{nil, &null}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := openPartialTypeFile(t, buf.Bytes())
+			require.NoError(t, pr.ReadPartialWithContext(t.Context(), tc.dst, partialTypePath("v")))
+			require.Equal(t, tc.want, tc.dst)
+		})
+	}
+	t.Run("inferred partial group", func(t *testing.T) {
+		pr := openPartialTypeFile(t, buf.Bytes())
+		got, err := pr.ReadPartialByNumberWithContext(t.Context(), 2, partialTypePath("g"))
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		for i, r := range got {
+			g := reflect.Indirect(reflect.ValueOf(r))
+			require.True(t, g.IsValid())
+			v, ok := g.FieldByName("V").Interface().(*any)
+			require.True(t, ok)
+			if i == 0 {
+				require.Nil(t, v)
+			} else {
+				require.NotNil(t, v)
+				require.Nil(t, *v)
+			}
+		}
+	})
+}

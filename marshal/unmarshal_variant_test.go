@@ -585,3 +585,81 @@ func TestUnmarshalRepeatedVariant(t *testing.T) {
 		})
 	}
 }
+
+func TestUnmarshalAbsentVariantIntoExistingRow(t *testing.T) {
+	type group struct {
+		V *any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	type row struct {
+		V *any   `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+		G *group `parquet:"name=g"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	tables, err := Marshal([]any{row{}, row{G: &group{}}}, sh)
+	require.NoError(t, err)
+
+	var previous any = "previous"
+	got := []row{{V: &previous, G: &group{V: &previous}}, {G: &group{V: &previous}}}
+	require.NoError(t, Unmarshal(tables, 0, 2, &got, sh, ""))
+	require.Equal(t, []row{{}, {G: &group{}}}, got)
+
+	type rawRow struct {
+		V types.Variant
+		G *group
+	}
+	raw, err := types.AnyToVariant("previous")
+	require.NoError(t, err)
+	rawRows := []rawRow{{V: raw}}
+	require.NoError(t, Unmarshal(tables, 0, 1, &rawRows, sh, ""))
+	require.Equal(t, types.Variant{Metadata: []byte{1, 0, 0}, Value: []byte{0}}, rawRows[0].V)
+}
+
+func TestUnmarshalAbsentVariantMissingField(t *testing.T) {
+	type row struct {
+		V *any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	tables, err := Marshal([]any{row{}}, sh)
+	require.NoError(t, err)
+
+	var missing []struct{}
+	err = Unmarshal(tables, 0, 1, &missing, sh, "")
+	require.ErrorContains(t, err, "set variant at "+common.PathToStr([]string{common.ParGoRootInName, "V"})+" row 0")
+	require.ErrorContains(t, err, `field "V" not found`)
+}
+
+func TestUnmarshalDirectVariantColumn(t *testing.T) {
+	type row struct {
+		V any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	null := types.Variant{Metadata: types.EncodeVariantMetadata(nil), Value: types.EncodeVariantNull()}
+	value, err := types.AnyToVariant("last")
+	require.NoError(t, err)
+	input := []any{row{}, row{V: null}, row{V: value}}
+	tables, err := Marshal(input, sh)
+	require.NoError(t, err)
+
+	var raw []types.Variant
+	var decoded []any
+	var pointers []*any
+	var nilValue any
+	var last any = "last"
+	path := common.PathToStr([]string{common.ParGoRootInName, "V"})
+	for _, tc := range []struct {
+		name      string
+		dst, want any
+	}{
+		{"raw", &raw, &[]types.Variant{null, null, value}},
+		{"decoded", &decoded, &[]any{nil, nil, "last"}},
+		{"decoded pointers", &pointers, &[]*any{nil, &nilValue, &last}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, Unmarshal(tables, 0, len(input), tc.dst, sh, path))
+			require.Equal(t, tc.want, tc.dst)
+		})
+	}
+}
