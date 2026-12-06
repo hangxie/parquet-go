@@ -341,7 +341,11 @@ An integer column also takes a field of another fixed-size integer type: `int8`,
 - A value above that fits only an unsigned column of the same width, `UINT_32` or `UINT_64`, which stores it as its bit pattern. Such a column takes a negative value only from its own type, `int32` for `UINT_32` and `int64` for `UINT_64`, as that bit pattern; a negative of any other type is out of range.
 - A narrow annotation such as `INT_8` or `UINT_16` on an `INT32` column limits the range further, as it does for the CSV and JSON writers. On an `INT64` column the format does not allow it, so it is not checked there, on write or on read.
 
-Reading a `UINT_32` column into a wider field, such as `uint64` or `int64`, gives the unsigned number rather than its sign extension. An `any` field has no width to read into, so it gets the stored `int32`, which writes back unchanged.
+Reading an integer into a fixed-size integer field returns an error if the value falls outside the field’s range. For `UINT_32` and `UINT_64` columns, the destination field determines how the reader interprets the stored bits.
+
+- An `any` field or a field of the signed physical type (`int32` or `int64`, respectively) keeps the stored bit pattern.
+- Other fixed-size integer fields receive the unsigned number if it fits. For example, a stored `UINT_32` of -1 reads as 4294967295 into `uint32`, `int64`, or `uint64`.
+- A `float32` or `float64` field receives the unsigned number rounded to its precision. The largest `UINT_64` (2⁶⁴−1) rounds to 2⁶⁴ in both float types.
 
 `int`, `uint` and `uintptr` are refused for reading and writing, because their size depends on the platform.
 

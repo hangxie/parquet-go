@@ -1,6 +1,7 @@
 package marshal
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestSetPrimitiveValue_Errors(t *testing.T) {
 	require.ErrorContains(t, err, "cannot read int64 into uintptr")
 }
 
-func TestStoresUint32(t *testing.T) {
+func TestStoresUnsignedBits(t *testing.T) {
 	int32T, int64T := parquet.TypePtr(parquet.Type_INT32), parquet.TypePtr(parquet.Type_INT64)
 	integer := func(width int8, signed bool) *parquet.LogicalType {
 		return &parquet.LogicalType{INTEGER: &parquet.IntType{BitWidth: width, IsSigned: signed}}
@@ -154,23 +155,23 @@ func TestStoresUint32(t *testing.T) {
 		"INTEGER(16,false)":           {se: &parquet.SchemaElement{Type: int32T, LogicalType: integer(16, false)}},
 		"logical wins over converted": {se: &parquet.SchemaElement{Type: int32T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_32), LogicalType: integer(32, true)}},
 		"DATE over UINT_32":           {se: &parquet.SchemaElement{Type: int32T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_32), LogicalType: &parquet.LogicalType{DATE: parquet.NewDateType()}}},
-		"UINT_64 on INT64":            {se: &parquet.SchemaElement{Type: int64T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_64)}},
+		"UINT_64 on INT64":            {se: &parquet.SchemaElement{Type: int64T, ConvertedType: parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_64)}, want: true},
 		"unannotated INT32":           {se: &parquet.SchemaElement{Type: int32T}},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tc.want, storesUint32(tc.se))
+			require.Equal(t, tc.want, storesUnsignedBits(tc.se))
 		})
 	}
 }
 
-func TestUint32Value(t *testing.T) {
-	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Uint64))
-	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Int64))
-	require.Equal(t, uint32(4294967295), uint32Value(int32(-1), reflect.Float64))
-	// An interface keeps the stored value, and anything but an int32 is left alone.
-	require.Equal(t, int32(-1), uint32Value(int32(-1), reflect.Interface))
-	require.Equal(t, int64(-1), uint32Value(int64(-1), reflect.Uint64))
+func TestUnsignedValue(t *testing.T) {
+	require.Equal(t, uint32(4294967295), unsignedValue(int32(-1), reflect.Uint64))
+	require.Equal(t, uint32(4294967295), unsignedValue(int32(-1), reflect.Int64))
+	require.Equal(t, uint32(4294967295), unsignedValue(int32(-1), reflect.Float64))
+	// An interface keeps the stored value.
+	require.Equal(t, int32(-1), unsignedValue(int32(-1), reflect.Interface))
+	require.Equal(t, uint64(1<<64-1), unsignedValue(int64(-1), reflect.Uint64))
 }
 
 func TestIsOldListFormat(t *testing.T) {
@@ -200,6 +201,40 @@ func TestIsOldListFormat(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			sh := &schema.SchemaHandler{SchemaElements: tc.elements}
 			require.Equal(t, tc.expected, isOldListFormat(tc.path, tc.index, []int{0, 1, 2}, sh))
+		})
+	}
+}
+
+func TestSetPrimitiveValueIntegerRange(t *testing.T) {
+	type count int8
+	for _, tc := range []struct {
+		value any
+		field any
+		fits  bool
+	}{
+		{int32(127), count(127), true},
+		{int32(-128), int8(-128), true},
+		{int32(1000), count(0), false},
+		{int32(-129), int8(0), false},
+		{int64(1 << 31), int32(0), false},
+		{int64(-1), uint64(0), false},
+		{int32(255), uint8(255), true},
+		{int32(256), uint8(0), false},
+		{uint32(128), int8(0), false},
+		{uint32(255), uint8(255), true},
+		{uint32(256), uint8(0), false},
+		{uint64(1 << 63), int64(0), false},
+		{uint64(1<<63 - 1), int64(1<<63 - 1), true},
+	} {
+		t.Run(fmt.Sprintf("%T(%v) to %T", tc.value, tc.value, tc.field), func(t *testing.T) {
+			dst := reflect.New(reflect.TypeOf(tc.field)).Elem()
+			err := setPrimitiveValue(dst, tc.value)
+			if tc.fits {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "out of range")
+			}
+			require.Equal(t, tc.field, dst.Interface())
 		})
 	}
 }
