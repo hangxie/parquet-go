@@ -183,8 +183,9 @@ func convertedIntegerType(cT parquet.ConvertedType) *parquet.IntType {
 // than its physical type, which raw mode can check too. nil otherwise.
 func narrowIntegerType(cT *parquet.ConvertedType, lT *parquet.LogicalType) *parquet.IntType {
 	var it *parquet.IntType
+	// A logical type hides the converted one, as it does on read.
 	switch {
-	case lT != nil && lT.IsSetINTEGER():
+	case lT != nil:
 		it = lT.GetINTEGER()
 	case cT != nil:
 		it = convertedIntegerType(*cT)
@@ -255,8 +256,8 @@ func checkNarrowInteger(val any, it *parquet.IntType) error {
 
 // isAnnotatedInteger reports whether either annotation fixes the width and signedness.
 func isAnnotatedInteger(cT *parquet.ConvertedType, lT *parquet.LogicalType) bool {
-	if lT != nil && lT.IsSetINTEGER() {
-		return true
+	if lT != nil {
+		return lT.IsSetINTEGER()
 	}
 	return cT != nil && convertedIntegerType(*cT) != nil
 }

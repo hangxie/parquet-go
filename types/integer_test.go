@@ -201,3 +201,19 @@ func TestNarrowIntegerMalformedWidth(t *testing.T) {
 		})
 	}
 }
+
+// TestIntegerAnnotationLogicalFirst pins that a logical type other than INTEGER hides a converted integer annotation, as it does on read.
+func TestIntegerAnnotationLogicalFirst(t *testing.T) {
+	int32T := parquet.Type_INT32
+	int8CT := parquet.ConvertedTypePtr(parquet.ConvertedType_INT_8)
+	dateLT := &parquet.LogicalType{DATE: parquet.NewDateType()}
+
+	require.Nil(t, narrowIntegerType(int8CT, dateLT))
+	require.False(t, isAnnotatedInteger(int8CT, dateLT))
+	require.NotNil(t, narrowIntegerType(int8CT, nil))
+	require.True(t, isAnnotatedInteger(int8CT, nil))
+
+	got, err := StrToParquetTypeWithLogical("200", &int32T, int8CT, dateLT, 0, 0, WithValueMode(ValueModeRaw))
+	require.NoError(t, err)
+	require.Equal(t, int32(200), got)
+}
