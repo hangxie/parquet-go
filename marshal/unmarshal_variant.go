@@ -11,8 +11,8 @@ import (
 
 func processVariantReconstruction(variantReconstructors map[string]*variantReconstructor, root reflect.Value, prefixPath string, tableBgn, tableEnd map[string]int, sliceRecords map[any]*SliceRecord) error {
 	for variantPath, reconstructor := range variantReconstructors {
-		levels := variantDefinitionLevels(reconstructor, tableBgn, tableEnd)
-		if len(levels) == 0 {
+		rowLevels := variantDefinitionLevels(reconstructor, tableBgn, tableEnd)
+		if len(rowLevels) == 0 {
 			continue
 		}
 		path := common.StrToPath(variantPath)
@@ -25,23 +25,18 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 			external := reconstructor.SchemaHandler.InPathToExPath[variantPath]
 			return fmt.Errorf("cannot reconstruct repeated VARIANT at %s", strings.Join(common.StrToPath(external), "."))
 		}
-		expandRootForVariants(root, len(levels), sliceRecords)
+		expandRootForVariants(root, len(rowLevels), sliceRecords)
 		prefixIndex := common.PathStrIndex(prefixPath)
 
-		for rowIdx, dl := range levels {
-			// Navigate only as far as the first absent group so its parent can still be present.
-			end := len(path)
-			for i, level := range ctx.definitionLevels[:last] {
-				if dl < level {
-					end = i + 1
-					break
+		for rowIdx, dl := range rowLevels {
+			if dl < ctx.definitionLevels[last] {
+				handled, err := leaveVariantAbsent(root, path, ctx.definitionLevels, dl, prefixIndex, rowIdx, sliceRecords)
+				if err != nil {
+					return fmt.Errorf("set variant at %s row %d: %w", variantPath, rowIdx, err)
 				}
-			}
-			if end < len(path) {
-				if _, err := navigateToVariantTarget(root, path[:end], prefixIndex, types.Variant{}, rowIdx, sliceRecords); err != nil {
-					return err
+				if handled {
+					continue
 				}
-				continue
 			}
 			variant, err := reconstructor.Reconstruct(rowIdx, tableBgn, tableEnd)
 			if err != nil {
@@ -53,6 +48,25 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 		}
 	}
 	return nil
+}
+
+// leaveVariantAbsent allocates present parents and keeps an absent pointer nil.
+func leaveVariantAbsent(root reflect.Value, path []string, pathLevels []int32, dl int32, prefixIndex, rowIdx int, sliceRecords map[any]*SliceRecord) (bool, error) {
+	i := 0
+	// The caller checked that the leaf level exceeds dl, so at least one field is absent.
+	for pathLevels[i] <= dl {
+		i++
+	}
+	target, err := navigateToVariantTarget(root, path[:i+1], prefixIndex, types.Variant{}, rowIdx, sliceRecords)
+	if err != nil {
+		return false, fmt.Errorf("navigate variant target %v: %w", path[:i+1], err)
+	}
+	if i < len(path)-1 || isVariantPointer(target) || target.Kind() == reflect.Interface {
+		target.SetZero()
+		return true, nil
+	}
+	// A non-pointer types.Variant retains its encoded representation of null.
+	return false, nil
 }
 
 func variantDefinitionLevels(reconstructor *variantReconstructor, tableBgn, tableEnd map[string]int) []int32 {
@@ -124,17 +138,38 @@ func assignVariantPtr(po reflect.Value, variant types.Variant) error {
 	return nil
 }
 
+func isVariantPointer(target reflect.Value) bool {
+	return target.Kind() == reflect.Pointer && (target.Type().Elem() == variantType || target.Type().Elem().Kind() == reflect.Interface)
+}
+
 func assignVariantToTarget(po reflect.Value, variant types.Variant) error {
 	if po.Type() == variantType || po.Kind() == reflect.Interface {
 		return assignVariantDirect(po, variant)
 	}
-	if po.Kind() == reflect.Pointer && (po.Type().Elem() == variantType || po.Type().Elem().Kind() == reflect.Interface) {
+	if isVariantPointer(po) {
 		return assignVariantPtr(po, variant)
 	}
 	return fmt.Errorf("could not set variant value at path end")
 }
 
+func variantSliceRow(rows reflect.Value, rowIdx, pathIndex int, sliceRecords map[any]*SliceRecord) (reflect.Value, error) {
+	if rows.Type().Elem().Kind() == reflect.Uint8 {
+		return rows, fmt.Errorf("unexpected []byte at path index %d", pathIndex)
+	}
+	if rec := sliceRecords[valueIdentity(rows)]; rec != nil && rowIdx < len(rec.Values) {
+		return rec.Values[rowIdx], nil
+	}
+	if rowIdx < rows.Len() {
+		return rows.Index(rowIdx), nil
+	}
+	return rows, fmt.Errorf("row index %d out of bounds for slice at path index %d", rowIdx, pathIndex)
+}
+
 func navigateToVariantTarget(root reflect.Value, path []string, prefixIndex int, variant types.Variant, rowIdx int, sliceRecords map[any]*SliceRecord) (reflect.Value, error) {
+	// A direct projection has no fields left to traverse, but still needs its row.
+	if prefixIndex >= len(path) && root.Kind() == reflect.Slice {
+		return variantSliceRow(root, rowIdx, prefixIndex, sliceRecords)
+	}
 	po := root
 	for i := prefixIndex; i < len(path); i++ {
 		if !po.IsValid() {
@@ -151,17 +186,11 @@ func navigateToVariantTarget(root reflect.Value, path []string, prefixIndex int,
 			continue
 
 		case reflect.Slice:
-			if po.Type().Elem().Kind() == reflect.Uint8 {
-				return po, fmt.Errorf("unexpected []byte at path index %d", i)
+			row, err := variantSliceRow(po, rowIdx, i, sliceRecords)
+			if err != nil {
+				return po, err
 			}
-			sliceRec, ok := sliceRecords[valueIdentity(po)]
-			if ok && rowIdx < len(sliceRec.Values) {
-				po = sliceRec.Values[rowIdx]
-			} else if rowIdx < po.Len() {
-				po = po.Index(rowIdx)
-			} else {
-				return po, fmt.Errorf("row index %d out of bounds for slice at path index %d", rowIdx, i)
-			}
+			po = row
 			i--
 			continue
 

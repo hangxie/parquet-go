@@ -426,7 +426,13 @@ Type aliases are supported, for example `type MyString string`, when the base ty
 
 ### Reading Values
 
-Full and partial reads preserve a nil pointer for an absent optional group containing a VARIANT. A present group still has a non-nil pointer when its VARIANT is null.
+Full and partial reads preserve whether an optional group containing a VARIANT is present. An absent group has a nil group pointer. A present group has a non-nil group pointer even when its VARIANT field is absent.
+
+| Optional VARIANT field | Read into `*any` | Read into `*types.Variant` |
+| --- | --- | --- |
+| Absent | Nil pointer | Nil pointer |
+| Present, encodes null | Pointer to a nil interface | Pointer to the encoded null |
+| Present, encodes a non-null value | Pointer to the decoded value | Pointer to the encoded value |
 
 Row reads return an error for these VARIANT layouts.
 
