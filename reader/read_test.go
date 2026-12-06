@@ -1745,3 +1745,27 @@ func TestRoundTrip_NamedTypesMatchBuiltins(t *testing.T) {
 		}
 	})
 }
+
+// TestRoundTrip_UINT32IntoWiderField pins that a UINT_32 read into a wider field is the number written, not its sign extension.
+func TestRoundTrip_UINT32IntoWiderField(t *testing.T) {
+	type row struct {
+		U64 uint64 `parquet:"name=u64, type=INT32, convertedtype=UINT_32"`
+		I64 int64  `parquet:"name=i64, type=INT32, logicaltype=INTEGER, logicaltype.bitwidth=32, logicaltype.issigned=false"`
+		I32 int32  `parquet:"name=i32, type=INT32, convertedtype=UINT_32"`
+		Any any    `parquet:"name=any, type=INT32, convertedtype=UINT_32"`
+	}
+	fw := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(row))
+	require.NoError(t, err)
+	written := row{U64: math.MaxUint32, I64: math.MaxUint32, I32: -1, Any: int32(-1)}
+	require.NoError(t, pw.WriteWithContext(t.Context(), written))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+	pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(row))
+	require.NoError(t, err)
+	defer func() { _ = pr.ReadStop() }()
+	got := make([]row, 1)
+	require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+	// An int32 field and an any keep the stored bit pattern, as they always have.
+	require.Equal(t, written, got[0])
+}

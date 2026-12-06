@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/hangxie/parquet-go/v3/internal/annotation"
+	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
 
@@ -47,22 +49,24 @@ func shouldIncrementSlice(isOldList bool, sliceRec *SliceRecord, rl, repetitionL
 	return rl == repetitionLevel || sliceRec.Index < 0
 }
 
-func handleOldListLeaf(po reflect.Value, val any) {
+// handleOldListLeaf appends a two-level list's element, converted as a scalar field's value is.
+func handleOldListLeaf(po reflect.Value, val any, uint32Bits bool) error {
 	if !po.IsValid() || po.Kind() != reflect.Struct || po.NumField() != 1 {
-		return
+		return nil
 	}
 	if !strings.EqualFold(po.Type().Field(0).Name, "array") || po.Type().Field(0).Type.Kind() != reflect.Slice {
-		return
+		return nil
 	}
 	arrayField := po.Field(0)
-	if arrayField.Kind() != reflect.Slice {
-		return
+	elem := reflect.New(arrayField.Type().Elem()).Elem()
+	if uint32Bits {
+		val = uint32Value(val, elem.Kind())
 	}
-	elemValue := reflect.ValueOf(val)
-	if elemValue.Type() != arrayField.Type().Elem() && elemValue.Type().ConvertibleTo(arrayField.Type().Elem()) {
-		elemValue = elemValue.Convert(arrayField.Type().Elem())
+	if err := setPrimitiveValue(elem, val); err != nil {
+		return err
 	}
-	arrayField.Set(reflect.Append(arrayField, elemValue))
+	arrayField.Set(reflect.Append(arrayField, elem))
+	return nil
 }
 
 func (s *unmarshalState) getSliceRecord(po reflect.Value) *SliceRecord {
@@ -114,7 +118,9 @@ func (s *unmarshalState) handleSlice(po reflect.Value, tc *tableContext, index i
 	po = sliceRec.Values[sliceRec.Index]
 
 	if isOldList {
-		handleOldListLeaf(po, val)
+		if err := handleOldListLeaf(po, val, tc.uint32Bits); err != nil {
+			return po, index, false, err
+		}
 	}
 
 	if isList {
@@ -197,6 +203,19 @@ func (s *unmarshalState) handleStruct(po reflect.Value, tc *tableContext, index 
 	return po, index, false, nil
 }
 
+// storesUint32 reports an INT32 column holding UINT_32 values, whose upper half is stored as negative int32 bit patterns.
+func storesUint32(se *parquet.SchemaElement) bool {
+	return se.GetType() == parquet.Type_INT32 && annotation.UnsignedWidth(se.ConvertedType, se.LogicalType) == 32
+}
+
+// uint32Value reads a UINT_32 bit pattern as the number it stands for, so a wider numeric field does not sign-extend it.
+func uint32Value(val any, k reflect.Kind) any {
+	if v, ok := val.(int32); ok && k >= reflect.Int && k <= reflect.Float64 {
+		return uint32(v)
+	}
+	return val
+}
+
 func setPrimitiveValue(po reflect.Value, val any) error {
 	if !po.IsValid() {
 		return fmt.Errorf("invalid reflect value encountered before setting value")
@@ -256,6 +275,9 @@ func (s *unmarshalState) processValue(root reflect.Value, prefixIndex int, tc *t
 		case reflect.Struct:
 			po, index, done, err = s.handleStruct(po, tc, index, dl)
 		default:
+			if tc.uint32Bits {
+				val = uint32Value(val, po.Kind())
+			}
 			return setPrimitiveValue(po, val)
 		}
 		if err != nil {
