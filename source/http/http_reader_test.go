@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -591,7 +592,7 @@ func TestNewHttpReader_ProbeResponse(t *testing.T) {
 			reader, err := NewHttpReader(server.URL+"/key.parquet?X-Amz-Signature=secret", false, false, nil)
 			if tt.errMsg != "" {
 				require.ErrorContains(t, err, tt.errMsg)
-				require.NotContains(t, err.Error(), "key.parquet")
+				require.Contains(t, err.Error(), server.URL+"/key.parquet")
 				require.NotContains(t, err.Error(), "secret")
 				return
 			}
@@ -779,6 +780,7 @@ func TestHttpReader_ReadRejectsBadResponses(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, tt.errMsg)
 			}
+			require.ErrorContains(t, err, "remote ["+server.URL+"]")
 			require.Zero(t, n)
 			require.Equal(t, int64(10), reader.(*httpReader).offset)
 		})
@@ -1023,4 +1025,127 @@ func TestHttpReader_ReadUsesReadFull(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 10, n)
 	require.Equal(t, testData[:10], buf)
+}
+
+func TestHttpReader_RequestErrors(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})}
+	for _, phase := range []struct {
+		name string
+		run  func(string) error
+	}{
+		{"probe", func(uri string) error {
+			_, err := NewHttpReaderWithClient(uri, client, nil)
+			return err
+		}},
+		{"read", func(uri string) error {
+			r := &httpReader{url: uri, httpClient: client, size: 1}
+			_, err := r.Read(make([]byte, 1))
+			return err
+		}},
+	} {
+		t.Run(phase.name, func(t *testing.T) {
+			const uri = "https://user:password@store.example:8443/private%2Fkey?X-Amz-Signature=secret#fragment"
+			err := phase.run(uri)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			var urlErr *url.Error
+			require.ErrorAs(t, err, &urlErr)
+			require.True(t, urlErr.Timeout())
+			require.EqualError(t, err, `Get "https://store.example:8443/private%2Fkey": context deadline exceeded`)
+			for _, malformed := range []string{"https://store.example/%zz?X-Amz-Signature=secret", strings.TrimSuffix(uri, "#fragment") + "\n"} {
+				err := phase.run(malformed)
+				require.ErrorAs(t, err, &urlErr)
+				require.NotContains(t, err.Error(), "secret")
+				require.EqualError(t, err, `parse "<redacted>": invalid request URL`)
+			}
+		})
+	}
+}
+
+func TestHttpReader_RedirectErrors(t *testing.T) {
+	t.Run("malformed location", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://cdn.example/%zz?X-Amz-Signature=secret")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer server.Close()
+		_, err := NewHttpReaderWithClient(server.URL+"/start", server.Client(), nil)
+		require.EqualError(t, err, fmt.Sprintf("Get %q: invalid redirect URL", server.URL+"/start"))
+		require.NotContains(t, err.Error(), "secret")
+	})
+
+	t.Run("relative location after host change", func(t *testing.T) {
+		next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/second?X-Amz-Signature=secret")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer next.Close()
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, next.URL+"/first", http.StatusFound)
+		}))
+		defer first.Close()
+		client := first.Client()
+		rejected := errors.New("policy rejected URL with X-Amz-Signature=secret")
+		client.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+			if len(via) == 2 {
+				return rejected
+			}
+			return nil
+		}
+		_, err := NewHttpReaderWithClient(first.URL, client, nil)
+		var urlErr *url.Error
+		require.ErrorAs(t, err, &urlErr)
+		require.Equal(t, next.URL+"/second", urlErr.URL)
+		require.ErrorIs(t, err, rejected)
+		require.ErrorContains(t, err, "redirect rejected")
+		require.NotContains(t, err.Error(), "secret")
+	})
+}
+
+func TestHttpReader_TransportDiagnostics(t *testing.T) {
+	t.Run("untrusted certificate", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.NotFoundHandler())
+		defer server.Close()
+		_, err := NewHttpReaderWithClient(server.URL+"/key?sig=secret", &http.Client{}, nil)
+		require.ErrorContains(t, err, "x509:")
+		require.NotContains(t, err.Error(), "secret")
+	})
+	t.Run("redirect limit", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/loop?sig=secret", http.StatusFound)
+		}))
+		defer server.Close()
+		_, err := NewHttpReaderWithClient(server.URL, server.Client(), nil)
+		require.ErrorContains(t, err, "stopped after 10 redirects")
+		require.NotContains(t, err.Error(), "secret")
+	})
+	t.Run("client timeout with inner client", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+		client := &http.Client{
+			Transport: roundTripFunc(server.Client().Do),
+			Timeout:   50 * time.Millisecond,
+		}
+		_, err := NewHttpReaderWithClient(server.URL+"/key?X-Amz-Signature=secret", client, nil)
+		require.EqualError(t, err, fmt.Sprintf("Get %q: HTTP request failed", server.URL+"/key"))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		var urlErr *url.Error
+		require.ErrorAs(t, err, &urlErr)
+		require.True(t, urlErr.Timeout())
+	})
+	t.Run("client timeout", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+		client := server.Client()
+		client.Timeout = 50 * time.Millisecond
+		_, err := NewHttpReaderWithClient(server.URL+"/key?sig=secret", client, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "Client.Timeout exceeded while awaiting headers")
+		require.NotContains(t, err.Error(), "secret")
+	})
 }

@@ -42,7 +42,7 @@ func NewHttpReaderWithClientAndContext(ctx context.Context, uri string, client *
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
-		return nil, err
+		return nil, redactRequestError(nil, err)
 	}
 	for k, v := range extraHeaders {
 		req.Header.Add(k, v)
@@ -50,26 +50,25 @@ func NewHttpReaderWithClientAndContext(ctx context.Context, uri string, client *
 	req.Header.Add(rangeHeader, fmt.Sprintf(rangeFormat, 0, 0))
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redactRequestError(resp, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 
-	// Name only the host: a presigned URL's path and query can carry usable credentials.
-	host := req.URL.Host
+	endpoint := responseURL(resp, req)
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 	case http.StatusOK:
-		return nil, fmt.Errorf("remote [%s] does not support range", host)
+		return nil, fmt.Errorf("remote [%s] does not support range", displayURL(endpoint))
 	default:
-		return nil, fmt.Errorf("remote [%s] answered the size probe with HTTP status %d", host, resp.StatusCode)
+		return nil, fmt.Errorf("remote [%s] answered the size probe with HTTP status %d", displayURL(endpoint), resp.StatusCode)
 	}
 
 	// Every later read is checked against this size, so it must be known and start at byte 0.
 	value, err := contentRangeValue(resp)
 	if err != nil {
-		return nil, fmt.Errorf("remote [%s]: %w", host, err)
+		return nil, fmt.Errorf("remote [%s]: %w", displayURL(endpoint), err)
 	}
 	first, last, size, err := parseContentRange(value)
 	switch {
@@ -82,7 +81,7 @@ func NewHttpReaderWithClientAndContext(ctx context.Context, uri string, client *
 		err = checkContentLength(resp, first, last)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("remote [%s]: %w", host, err)
+		return nil, fmt.Errorf("remote [%s]: %w", displayURL(endpoint), err)
 	}
 
 	return &httpReader{
@@ -181,7 +180,7 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url, nil)
 	if err != nil {
-		return 0, err
+		return 0, redactRequestError(nil, err)
 	}
 
 	for k, v := range r.extraHeaders {
@@ -190,7 +189,7 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 	req.Header.Add(rangeHeader, fmt.Sprintf(rangeFormat, r.offset, r.offset+int64(len(b))-1))
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, redactRequestError(resp, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -198,7 +197,7 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 
 	last, err := r.checkRangeResponse(resp)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("remote [%s]: %w", displayURL(responseURL(resp, req)), err)
 	}
 	served := last - r.offset + 1
 	if served < int64(len(b)) {
@@ -206,7 +205,7 @@ func (r *httpReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 	}
 
 	if err := readRange(resp.Body, b, served); err != nil {
-		return 0, fmt.Errorf("range read at offset %d: %w", r.offset, err)
+		return 0, fmt.Errorf("remote [%s]: range read at offset %d: %w", displayURL(responseURL(resp, req)), r.offset, err)
 	}
 	r.offset += int64(len(b))
 	return len(b), nil

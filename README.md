@@ -902,7 +902,7 @@ Supported sources:
 - S3 (AWS SDK v2)
 - Google Cloud Storage
 - Azure Blob Storage
-- HTTP (read-only)
+- [HTTP](source/README.md#http) (read-only)
 - Memory buffer
 - GoCloud CDK generic blob storage
 - OpenStack Swift

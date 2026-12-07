@@ -43,6 +43,12 @@ A written object appears only when the writer's `Close` commits the upload, so u
 
 ## HTTP
 
+- Request errors omit the username, password, query string (including S3 signatures and session tokens), and fragment from the displayed URL. An unparseable URL appears as `<redacted>`.
+- Errors include the escaped object path. Logging the error exposes credentials embedded in that path, such as the bot token in [Telegram file download URLs](https://core.telegram.org/bots/api#getfile).
+- Ordinary transport failures retain their cause text.
+  - Malformed URLs, rejected redirects, and causes that wrap a `*url.Error` or echo the full `?query` can show a generic diagnostic.
+  - Use `errors.Is` and `errors.As` to inspect the original cause. Logging an unwrapped cause or a custom transport’s plain error text may expose credentials.
+
 The HTTP reader learns the object size from a `Range: bytes=0-0` request when it is created. That response must be a `206` whose single `Content-Range` starts at byte 0 and gives a numeric size, and whose `Content-Length`, if present, matches that range. An empty object, which cannot be a Parquet file, therefore fails to open. Each read then sends its own range request:
 
 - The response must be `206 Partial Content` with a single `Content-Range` that starts at the requested offset. Its complete length must be `*` or the size the reader saw when it was created, and its last byte must fall inside that size. The read fails if the response reports a different size or a byte range beyond the probed size. Other changes, such as a replacement of the same size, are not detected, so reads can still mix versions.
