@@ -242,15 +242,21 @@ func integerOutOfRange(dst, src reflect.Value) bool {
 	}
 }
 
-// floatFitsInteger uses an exclusive power-of-two upper bound so even the 64-bit limits are exact.
-func floatFitsInteger(dst reflect.Value, n float64) bool {
-	bits := dst.Type().Bits()
-	lower := 0.0
-	if dst.CanInt() {
-		bits--
-		lower = -math.Ldexp(1, bits)
-	}
-	return n >= lower && n < math.Ldexp(1, bits) && n == math.Trunc(n)
+// The exclusive upper bounds are exact in float64, including 2^63 and 2^64.
+var integerBounds = [...]struct{ lower, upper float64 }{
+	reflect.Int8:   {-1 << 7, 1 << 7},
+	reflect.Int16:  {-1 << 15, 1 << 15},
+	reflect.Int32:  {-1 << 31, 1 << 31},
+	reflect.Int64:  {-1 << 63, 1 << 63},
+	reflect.Uint8:  {0, 1 << 8},
+	reflect.Uint16: {0, 1 << 16},
+	reflect.Uint32: {0, 1 << 32},
+	reflect.Uint64: {0, 1 << 64},
+}
+
+func floatFitsInteger(kind reflect.Kind, n float64) bool {
+	bounds := integerBounds[kind]
+	return n >= bounds.lower && n < bounds.upper && n == math.Trunc(n)
 }
 
 func setPrimitiveValue(po reflect.Value, val any) error {
@@ -277,7 +283,7 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 		} else if !valueType.ConvertibleTo(poType) || (poType.Kind() == reflect.String && (value.CanInt() || value.CanUint())) {
 			return fmt.Errorf("cannot convert value of type %v to type %v", valueType, poType)
 		} else {
-			if value.CanFloat() && (po.CanInt() || po.CanUint()) && !floatFitsInteger(po, value.Float()) {
+			if value.CanFloat() && (po.CanInt() || po.CanUint()) && !floatFitsInteger(poType.Kind(), value.Float()) {
 				return fmt.Errorf("cannot read %v into %v: expected a finite, in-range integer", val, poType)
 			}
 			if integerOutOfRange(po, value) {

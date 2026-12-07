@@ -209,6 +209,25 @@ func TestIsOldListFormat(t *testing.T) {
 	}
 }
 
+func TestFloatFitsIntegerBounds(t *testing.T) {
+	for _, field := range []any{int8(0), int16(0), int32(0), int64(0), uint8(0), uint16(0), uint32(0), uint64(0)} {
+		dst := reflect.ValueOf(field)
+		t.Run(dst.Kind().String(), func(t *testing.T) {
+			bits := dst.Type().Bits()
+			lower := 0.0
+			if dst.CanInt() {
+				bits--
+				lower = -math.Ldexp(1, bits)
+			}
+			upper := math.Ldexp(1, bits)
+			require.True(t, floatFitsInteger(dst.Kind(), lower))
+			require.False(t, floatFitsInteger(dst.Kind(), math.Floor(math.Nextafter(lower, math.Inf(-1)))))
+			require.True(t, floatFitsInteger(dst.Kind(), math.Floor(math.Nextafter(upper, 0))))
+			require.False(t, floatFitsInteger(dst.Kind(), upper))
+		})
+	}
+}
+
 func TestSetPrimitiveValueIntegerRange(t *testing.T) {
 	const invalidFloat = "expected a finite, in-range integer"
 	type count int8
