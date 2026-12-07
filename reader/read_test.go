@@ -2135,3 +2135,58 @@ func TestReadRetriesAfterCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestReadNumericConversions(t *testing.T) {
+	const invalidFloat = "expected a finite, in-range integer"
+	type smallInt int8
+	type textField string
+	for _, tc := range []struct {
+		name, physical     string
+		value, destination any
+		wantError          string
+	}{
+		{"signed min", "DOUBLE", -128.0, smallInt(-128), ""},
+		{"signed max", "DOUBLE", 127.0, smallInt(127), ""},
+		{"below signed min", "DOUBLE", -129.0, int8(0), invalidFloat},
+		{"above signed max", "DOUBLE", 1e10, int8(0), invalidFloat},
+		{"fraction", "DOUBLE", 1.9, int8(0), invalidFloat},
+		{"NaN", "DOUBLE", math.NaN(), int32(0), invalidFloat},
+		{"positive infinity", "FLOAT", float32(math.Inf(1)), int16(0), invalidFloat},
+		{"negative infinity", "DOUBLE", math.Inf(-1), uint64(0), invalidFloat},
+		{"negative unsigned", "FLOAT", float32(-1), uint16(0), invalidFloat},
+		{"negative zero", "DOUBLE", math.Copysign(0, -1), uint32(0), ""},
+		{"unsigned max", "FLOAT", float32(255), uint8(255), ""},
+		{"signed 64 min", "DOUBLE", -0x1p63, int64(math.MinInt64), ""},
+		{"signed 64 overflow", "DOUBLE", 0x1p63, int64(0), invalidFloat},
+		{"unsigned 64 near max", "DOUBLE", math.Nextafter(0x1p64, 0), uint64(0xfffffffffffff800), ""},
+		{"unsigned 64 overflow", "DOUBLE", 0x1p64, uint64(0), invalidFloat},
+		{"integer to string", "INT32", int32(65), "", "cannot convert value of type int32 to type string"},
+		{"integer to named string", "INT64", int64(65), textField(""), "cannot convert value of type int64 to type reader.textField"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			field := reflect.StructField{Name: "Value", Type: reflect.TypeOf(tc.value), Tag: reflect.StructTag(fmt.Sprintf(`parquet:"name=value, type=%s"`, tc.physical))}
+			src := reflect.New(reflect.StructOf([]reflect.StructField{field}))
+			src.Elem().Field(0).Set(reflect.ValueOf(tc.value))
+			var buf bytes.Buffer
+			pw, err := writer.NewParquetWriterFromWriterWithContext(t.Context(), &buf, src.Interface())
+			require.NoError(t, err)
+			require.NoError(t, pw.WriteWithContext(t.Context(), src.Interface()))
+			require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+			field.Type = reflect.TypeOf(tc.destination)
+			dst := reflect.StructOf([]reflect.StructField{field})
+			pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(buf.Bytes()), reflect.New(dst).Interface())
+			require.NoError(t, err)
+			defer func() { _ = pr.ReadStop() }()
+			rows := reflect.New(reflect.SliceOf(dst))
+			rows.Elem().Set(reflect.MakeSlice(rows.Elem().Type(), 1, 1))
+			err = pr.ReadWithContext(t.Context(), rows.Interface())
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.destination, rows.Elem().Index(0).Field(0).Interface())
+		})
+	}
+}

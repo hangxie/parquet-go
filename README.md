@@ -349,6 +349,12 @@ Reading an integer into a fixed-size integer field returns an error if the value
 
 `int`, `uint` and `uintptr` are refused for reading and writing, because their size depends on the platform.
 
+When reading into typed fields:
+
+- A `FLOAT` or `DOUBLE` fits a fixed-size integer field if the value is finite, integral, and in range. For example, `127.0` fits an `int8`, and negative zero reads as zero.
+- A fractional or out-of-range value, NaN, or either infinity makes the read call return an error. Earlier releases silently accepted these values. To retain truncation, read into a floating-point field, check the range, and truncate explicitly.
+- Reading an `INT32` or `INT64` column into a string field makes the read call return an error. Earlier releases treated the integer as a Unicode code point. To get `"A"` from 65, read the integer and use `string(rune(n))`. For `"65"`, format the integer as decimal.
+
 ### Logical Types
 
 | Logical Type | Primitive Type | Go Type |

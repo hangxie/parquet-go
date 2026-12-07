@@ -242,6 +242,17 @@ func integerOutOfRange(dst, src reflect.Value) bool {
 	}
 }
 
+// floatFitsInteger uses an exclusive power-of-two upper bound so even the 64-bit limits are exact.
+func floatFitsInteger(dst reflect.Value, n float64) bool {
+	bits := dst.Type().Bits()
+	lower := 0.0
+	if dst.CanInt() {
+		bits--
+		lower = -math.Ldexp(1, bits)
+	}
+	return n >= lower && n < math.Ldexp(1, bits) && n == math.Trunc(n)
+}
+
 func setPrimitiveValue(po reflect.Value, val any) error {
 	if !po.IsValid() {
 		return fmt.Errorf("invalid reflect value encountered before setting value")
@@ -263,9 +274,12 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 		}
 		if valueType.Kind() == reflect.String && poType.Kind() == reflect.Slice && poType.Elem().Kind() == reflect.Uint8 {
 			value = reflect.ValueOf([]byte(value.String()))
-		} else if !valueType.ConvertibleTo(poType) {
+		} else if !valueType.ConvertibleTo(poType) || (poType.Kind() == reflect.String && (value.CanInt() || value.CanUint())) {
 			return fmt.Errorf("cannot convert value of type %v to type %v", valueType, poType)
 		} else {
+			if value.CanFloat() && (po.CanInt() || po.CanUint()) && !floatFitsInteger(po, value.Float()) {
+				return fmt.Errorf("cannot read %v into %v: expected a finite, in-range integer", val, poType)
+			}
 			if integerOutOfRange(po, value) {
 				return fmt.Errorf("integer value %v out of range for %v", val, poType)
 			}
