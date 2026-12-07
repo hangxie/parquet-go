@@ -19,7 +19,7 @@ func (pr *ParquetReader) Read(dstInterface any) error {
 	return pr.ReadWithContext(pr.defaultContext(), dstInterface)
 }
 
-// ReadWithContext reads rows of the parquet file using ctx.
+// ReadWithContext reads rows using ctx and preserves the logical row position if unmarshaling fails.
 func (pr *ParquetReader) ReadWithContext(ctx context.Context, dstInterface any) error {
 	if err := pr.setContext(ctx); err != nil {
 		return err
@@ -178,7 +178,13 @@ func (pr *ParquetReader) read(dstInterface any, prefixPath string) error {
 	if err := pr.fetchColumnData(num, prefixPath, tmap); err != nil {
 		return fmt.Errorf("fetch column data: %w", err)
 	}
-	return pr.unmarshalToResult(num, tmap, dstInterface, prefixPath)
+	if err := pr.unmarshalToResult(num, tmap, dstInterface, prefixPath); err != nil {
+		for path, batch := range tmap {
+			pr.ColumnBuffers[path].unreadRows(batch)
+		}
+		return err
+	}
+	return nil
 }
 
 // readNoColumnRows fills dst with empty rows, since a schema without columns
@@ -278,11 +284,14 @@ func (pr *ParquetReader) unmarshalToResult(num int, tmap map[string]*layout.Tabl
 		}(int(bgn), int(end), int(c))
 	}
 	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
 
 	dstValue := reflect.ValueOf(dstInterface).Elem()
 	dstValue.SetLen(0)
 	for _, dst := range dstList {
 		dstValue.Set(reflect.AppendSlice(dstValue, reflect.ValueOf(dst).Elem()))
 	}
-	return firstErr
+	return nil
 }
