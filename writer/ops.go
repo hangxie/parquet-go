@@ -166,6 +166,9 @@ func (pw *ParquetWriter) bufferRow(ctx context.Context, src any, shared bool) er
 	ln := int64(len(pw.objs))
 
 	val := reflect.ValueOf(src)
+	if !val.IsValid() || (val.Kind() == reflect.Pointer && val.IsNil()) {
+		return fmt.Errorf("cannot write nil row")
+	}
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
 		src = val.Interface()
