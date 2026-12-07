@@ -21,6 +21,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/marshal"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
+	"github.com/hangxie/parquet-go/v3/source"
 	"github.com/hangxie/parquet-go/v3/source/buffer"
 	"github.com/hangxie/parquet-go/v3/source/writerfile"
 	"github.com/hangxie/parquet-go/v3/types"
@@ -2056,6 +2057,81 @@ func TestReadRetriesIncompatibleDestination(t *testing.T) {
 			got := make([]row, 1)
 			require.NoError(t, pr.ReadWithContext(ctx, &got))
 			require.Empty(t, got)
+		})
+	}
+}
+
+type cancelDuringRead struct {
+	source.ParquetFileReader
+	cancel  context.CancelFunc
+	partial bool
+}
+
+func (r cancelDuringRead) ReadContext(ctx context.Context, p []byte) (int, error) {
+	if r.partial {
+		p = p[:1]
+	}
+	n, err := r.Read(p)
+	r.cancel()
+	if r.partial {
+		return n, ctx.Err()
+	}
+	return n, err
+}
+
+type cancellationRow struct {
+	A int32 `parquet:"name=a, type=INT32"`
+	B int32 `parquet:"name=b, type=INT32"`
+	C int32 `parquet:"name=c, type=INT32"`
+}
+
+func newCancellationReader(t *testing.T) *ParquetReader {
+	t.Helper()
+	ctx := t.Context()
+	f := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(ctx, f, new(cancellationRow), writer.WithNP(1))
+	require.NoError(t, err)
+	for i := range int32(8) {
+		require.NoError(t, pw.WriteWithContext(ctx, cancellationRow{i, i, i}))
+		if i == 3 {
+			require.NoError(t, pw.FlushWithContext(ctx, true))
+		}
+	}
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(f.Bytes()), new(cancellationRow), WithNP(1))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pr.ReadStopWithContext(context.Background())) })
+	return pr
+}
+
+func TestReadRetriesAfterCancellation(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial_page_%t", partial), func(t *testing.T) {
+			ctx := t.Context()
+			pr := newCancellationReader(t)
+			got := make([]cancellationRow, 1)
+			require.NoError(t, pr.ReadWithContext(ctx, &got))
+			readCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			for _, cb := range pr.ColumnBuffers {
+				cb.PFile = cancelDuringRead{cb.PFile, cancel, partial}
+			}
+			batch := make([]cancellationRow, 4)
+			err := pr.ReadWithContext(readCtx, &batch)
+			require.ErrorIs(t, err, context.Canceled)
+			next := int32(1)
+			if partial {
+				require.ErrorIs(t, err, ErrResetRequired)
+				requireResetForCursorOperations(t, pr)
+				require.NoError(t, pr.ResetWithContext(ctx))
+				next = 0
+			} else {
+				require.NotErrorIs(t, err, ErrResetRequired)
+			}
+			for i := next; i < 8; i++ {
+				require.NoError(t, pr.ReadWithContext(ctx, &got))
+				require.Equal(t, []cancellationRow{{i, i, i}}, got)
+			}
 		})
 	}
 }

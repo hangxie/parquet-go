@@ -135,6 +135,7 @@ func TestParquetReaderContextVariantsRejectCanceledContext(t *testing.T) {
 	ctx = nil
 	for _, tt := range tests {
 		t.Run("nil/"+tt.name, func(t *testing.T) {
+			pr = new(ParquetReader)
 			require.ErrorContains(t, tt.run(), "context is nil")
 		})
 	}

@@ -65,6 +65,7 @@ type ParquetReader struct {
 	footerLoaded       bool
 	defaultCtx         context.Context
 	ctx                context.Context
+	resetRequired      bool
 	noColumnRowsRead   int64 // row cursor for a schema without columns
 	columnSchema       columnSchemaMapping
 	fileSchemaOnce     sync.Once
@@ -123,7 +124,7 @@ func (pr *ParquetReader) initSchema(obj any) error {
 	var err error
 	if obj != nil {
 		if sa, ok := obj.(string); ok {
-			err = pr.SetSchemaHandlerFromJSON(sa)
+			err = pr.setSchemaHandlerFromJSON(pr.context(), sa)
 			if err != nil {
 				return fmt.Errorf("set schema from JSON: %w", err)
 			}
@@ -142,29 +143,38 @@ func (pr *ParquetReader) initSchema(obj any) error {
 	} else {
 		sh = pr.fileSchemaHandler()
 	}
-	return pr.useSchema(sh, objType)
+	return pr.useSchema(pr.context(), sh, objType)
 }
 
-// SetSchemaHandlerFromJSON installs the reader schema parsed from jsonSchema, replaces the column buffers, and clears ObjType. A rejected schema leaves the reader unchanged. If closing the old buffers fails, the new schema stays installed and the method returns the close error.
+// SetSchemaHandlerFromJSON installs the reader schema using the latest operation's context values, restarts at row zero, and clears ObjType and [ErrResetRequired]. A rejected schema leaves the reader unchanged. If closing the old buffers fails, the new schema stays installed and the method returns the close error.
 func (pr *ParquetReader) SetSchemaHandlerFromJSON(jsonSchema string) error {
+	return pr.setSchemaHandlerFromJSON(context.WithoutCancel(pr.context()), jsonSchema)
+}
+
+func (pr *ParquetReader) setSchemaHandlerFromJSON(ctx context.Context, jsonSchema string) error {
 	sh, err := schema.NewSchemaHandlerFromJSON(jsonSchema)
 	if err != nil {
 		return fmt.Errorf("parse JSON schema: %w", err)
 	}
-	return pr.useSchema(sh, nil)
+	return pr.useSchema(ctx, sh, nil)
 }
 
 // useSchema installs sh and a buffer for each of its leaves only when every buffer opens.
-func (pr *ParquetReader) useSchema(sh *schema.SchemaHandler, objType reflect.Type) error {
+func (pr *ParquetReader) useSchema(ctx context.Context, sh *schema.SchemaHandler, objType reflect.Type) error {
 	prevSchema, prevKeys, prevKeysFullPath := pr.SchemaHandler, pr.columnKeys, pr.columnKeysFullPath
+	prevCtx := pr.ctx
+	pr.ctx = ctx
 	pr.SchemaHandler = sh
 	buffers, err := pr.openColumnBuffers()
 	if err != nil {
+		pr.ctx = prevCtx
 		pr.SchemaHandler, pr.columnKeys, pr.columnKeysFullPath = prevSchema, prevKeys, prevKeysFullPath
 		return err
 	}
 	replaced := pr.ColumnBuffers
 	pr.ColumnBuffers = buffers
+	pr.resetRequired = false
+	pr.noColumnRowsRead = 0
 	pr.ObjType = objType
 	if errs := closeColumnBuffers(context.WithoutCancel(pr.context()), replaced); len(errs) > 0 {
 		return fmt.Errorf("schema replaced; close previous column buffers: %w", errors.Join(errs...))

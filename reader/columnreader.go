@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/source"
 )
 
@@ -48,12 +49,11 @@ func (pr *ParquetReader) SkipRows(num int64) error {
 	return pr.SkipRowsWithContext(pr.defaultContext(), num)
 }
 
-// SkipRowsWithContext skips num rows across all value columns using ctx.
+// SkipRowsWithContext skips num rows across all value columns using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) SkipRowsWithContext(ctx context.Context, num int64) error {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
-	var err error
 	if num <= 0 {
 		return nil
 	}
@@ -64,39 +64,53 @@ func (pr *ParquetReader) SkipRowsWithContext(ctx context.Context, num int64) err
 
 	for _, pathStr := range pr.SchemaHandler.ValueColumns {
 		if _, ok := pr.ColumnBuffers[pathStr]; !ok {
-			if pr.ColumnBuffers[pathStr], err = pr.newColumnBuffer(pathStr); err != nil {
+			cb, err := pr.newColumnBuffer(pathStr)
+			if err != nil {
 				return fmt.Errorf("create column buffer for %s: %w", pathStr, err)
 			}
+			pr.ColumnBuffers[pathStr] = cb
 		}
 	}
 
-	g, ctx := errgroup.WithContext(ctx)
-	sem := make(chan struct{}, max(1, int(pr.np)))
-	var launchErr error
-launch:
-	for key := range pr.ColumnBuffers {
-		pathStr := key
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			launchErr = ctx.Err()
-			break launch
+	started, err := pr.visitColumns("", func(path string) error {
+		if _, err := pr.ColumnBuffers[path].SkipRows(num); err != nil {
+			return fmt.Errorf("skip rows for column %s: %w", path, err)
 		}
+		return nil
+	})
+	if err != nil && started && !pr.resetRequired {
+		return pr.requireReset(err)
+	}
+	return err
+}
+
+// visitColumns reports whether any column operation started and invalidates the cursor if one failed.
+func (pr *ParquetReader) visitColumns(prefix string, visit func(string) error) (bool, error) {
+	g, ctx := errgroup.WithContext(pr.context())
+	slots := make(chan struct{}, max(1, pr.np))
+	started := false
+	var dispatchErr error
+	for path := range pr.ColumnBuffers {
+		if prefix != "" && !common.IsChildPath(prefix, path) {
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if dispatchErr = ctx.Err(); dispatchErr != nil {
+			break
+		}
+		started = true
 		g.Go(func() error {
-			defer func() { <-sem }()
-			// SkipRows returns nil on normal completion (including skipping past the end
-			// of the column), so any error here is real — e.g. a truncated page — and
-			// must surface rather than be swallowed.
-			if _, err := pr.ColumnBuffers[pathStr].SkipRows(int64(num)); err != nil {
-				return fmt.Errorf("skip rows for column %s: %w", pathStr, err)
-			}
-			return nil
+			defer func() { <-slots }()
+			return visit(path)
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return err
+		return started, pr.requireReset(err)
 	}
-	return launchErr
+	return started, dispatchErr
 }
 
 // SkipRowsByPath skips num rows in the column identified by pathStr. pathStr
@@ -108,9 +122,9 @@ func (pr *ParquetReader) SkipRowsByPath(pathStr string, num int64) error {
 	return pr.SkipRowsByPathWithContext(pr.defaultContext(), pathStr, num)
 }
 
-// SkipRowsByPathWithContext skips rows in a column using ctx.
+// SkipRowsByPathWithContext skips rows in a column using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr string, num int64) error {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
 	errPathNotFound := fmt.Errorf("path %v not found", pathStr)
@@ -136,16 +150,17 @@ func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr 
 	}
 
 	if _, ok := pr.ColumnBuffers[pathStr]; !ok {
-		var err error
-		if pr.ColumnBuffers[pathStr], err = pr.newColumnBuffer(pathStr); err != nil {
+		cb, err := pr.newColumnBuffer(pathStr)
+		if err != nil {
 			return fmt.Errorf("init column buffer for %v: %w", pathStr, err)
 		}
+		pr.ColumnBuffers[pathStr] = cb
 	}
 
 	if cb, ok := pr.ColumnBuffers[pathStr]; !ok {
 		return errPathNotFound
 	} else if _, err := cb.SkipRows(int64(num)); err != nil {
-		return fmt.Errorf("skip rows by path %v: %w", pathStr, err)
+		return pr.requireReset(fmt.Errorf("skip rows by path %v: %w", pathStr, err))
 	}
 
 	return nil
@@ -159,9 +174,9 @@ func (pr *ParquetReader) SkipRowsByIndex(index, num int64) error {
 	return pr.SkipRowsByIndexWithContext(pr.defaultContext(), index, num)
 }
 
-// SkipRowsByIndexWithContext skips rows by column index using ctx.
+// SkipRowsByIndexWithContext skips rows by column index using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) SkipRowsByIndexWithContext(ctx context.Context, index, num int64) error {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
 	if pr.SchemaHandler == nil {
@@ -186,9 +201,9 @@ func (pr *ParquetReader) ReadColumnByPath(pathStr string, num int64) (values []a
 	return pr.ReadColumnByPathWithContext(pr.defaultContext(), pathStr, num)
 }
 
-// ReadColumnByPathWithContext reads a column by path using ctx.
+// ReadColumnByPathWithContext reads a column by path using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathStr string, num int64) (values []any, rls, dls []int32, err error) {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return nil, nil, nil, err
 	}
 	errPathNotFound := fmt.Errorf("path %v not found", pathStr)
@@ -206,16 +221,17 @@ func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathSt
 	}
 
 	if _, ok := pr.ColumnBuffers[pathStr]; !ok {
-		var err error
-		if pr.ColumnBuffers[pathStr], err = pr.newColumnBuffer(pathStr); err != nil {
+		cb, err := pr.newColumnBuffer(pathStr)
+		if err != nil {
 			return []any{}, []int32{}, []int32{}, fmt.Errorf("init column buffer for %s: %w", pathStr, err)
 		}
+		pr.ColumnBuffers[pathStr] = cb
 	}
 
 	if cb, ok := pr.ColumnBuffers[pathStr]; ok {
 		table, _, rerr := cb.ReadRows(int64(num))
 		if rerr != nil {
-			return []any{}, []int32{}, []int32{}, fmt.Errorf("read rows %v: %w", pathStr, rerr)
+			return []any{}, []int32{}, []int32{}, pr.requireReset(fmt.Errorf("read rows %v: %w", pathStr, rerr))
 		}
 		return table.Values, table.RepetitionLevels, table.DefinitionLevels, nil
 	}
@@ -229,9 +245,9 @@ func (pr *ParquetReader) ReadColumnByIndex(index, num int64) ([]any, []int32, []
 	return pr.ReadColumnByIndexWithContext(pr.defaultContext(), index, num)
 }
 
-// ReadColumnByIndexWithContext reads a column by index using ctx.
+// ReadColumnByIndexWithContext reads a column by index using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadColumnByIndexWithContext(ctx context.Context, index, num int64) ([]any, []int32, []int32, error) {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return nil, nil, nil, err
 	}
 	if index < 0 || index >= int64(len(pr.SchemaHandler.ValueColumns)) {

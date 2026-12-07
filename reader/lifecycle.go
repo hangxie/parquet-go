@@ -13,6 +13,9 @@ func (pr *ParquetReader) GetNumRows() int64 {
 	return pr.Footer.GetNumRows()
 }
 
+// ErrResetRequired means reads and skips are blocked until [ParquetReader.ResetWithContext] succeeds or [ParquetReader.SetSchemaHandlerFromJSON] installs fresh buffers.
+var ErrResetRequired = errors.New("reader cursor is invalid; reset required")
+
 // Reset closes and recreates all column buffers, allowing the file to be
 // re-read from the beginning without creating a new reader.
 //
@@ -21,36 +24,36 @@ func (pr *ParquetReader) Reset() error {
 	return pr.ResetWithContext(pr.defaultContext())
 }
 
-// ResetWithContext closes and recreates column buffers using ctx. Cancellation
-// is never allowed to interrupt the close step, but a cancellation that occurs
-// during closing is still returned together with the close errors.
+// ResetWithContext restarts at row zero, clearing [ErrResetRequired] on success and reporting it if reset fails after closing starts.
 func (pr *ParquetReader) ResetWithContext(ctx context.Context) error {
-	if ctx == nil {
-		return fmt.Errorf("context is nil")
+	if err := pr.setContext(ctx); err != nil {
+		return err
 	}
+	pr.resetRequired = true
+	closeCtx := context.WithoutCancel(ctx)
 	var errs []error
 	for pathStr, cb := range pr.ColumnBuffers {
 		if cb == nil || cb.PFile == nil {
 			continue
 		}
-		if err := source.CloseWithContext(ctx, cb.PFile); err != nil {
+		if err := source.CloseWithContext(closeCtx, cb.PFile); err != nil {
 			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", pathStr, err))
+			continue
 		}
+		cb.PFile = nil
 	}
 	if err := errors.Join(append(errs, ctx.Err())...); err != nil {
-		return err
-	}
-	if err := pr.setContext(ctx); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrResetRequired, err)
 	}
 	pr.noColumnRowsRead = 0
 	for pathStr := range pr.ColumnBuffers {
 		newCB, err := pr.newColumnBuffer(pathStr)
 		if err != nil {
-			return fmt.Errorf("recreate column buffer for %s: %w", pathStr, err)
+			return fmt.Errorf("%w: recreate column buffer for %s: %w", ErrResetRequired, pathStr, err)
 		}
 		pr.ColumnBuffers[pathStr] = newCB
 	}
+	pr.resetRequired = false
 	return nil
 }
 
