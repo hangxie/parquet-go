@@ -251,3 +251,14 @@ func (cbt *ColumnBufferType) ReadRows(num int64) (*layout.Table, int64, error) {
 	}
 	return res, num, nil
 }
+
+// unreadRows restores a fetched batch ahead of this column's remaining buffered rows.
+func (cbt *ColumnBufferType) unreadRows(batch *layout.Table) {
+	for _, level := range batch.RepetitionLevels {
+		if level == 0 {
+			cbt.DataTableNumRows++
+		}
+	}
+	batch.Merge(cbt.DataTable)
+	cbt.DataTable = batch
+}

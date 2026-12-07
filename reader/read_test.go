@@ -1868,6 +1868,7 @@ func TestReadIntegerOutOfRange(t *testing.T) {
 	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(sourceRow))
 	require.NoError(t, err)
 	require.NoError(t, pw.WriteWithContext(t.Context(), sourceRow{Count: 1000}))
+	require.NoError(t, pw.WriteWithContext(t.Context(), sourceRow{Count: 42}))
 	require.NoError(t, pw.WriteStopWithContext(t.Context()))
 
 	pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(destRow))
@@ -1875,6 +1876,9 @@ func TestReadIntegerOutOfRange(t *testing.T) {
 	defer func() { _ = pr.ReadStop() }()
 	rows := make([]destRow, 1)
 	require.ErrorContains(t, pr.ReadWithContext(t.Context(), &rows), "integer value 1000 out of range for int8")
+	require.NoError(t, pr.SkipRowsWithContext(t.Context(), 1))
+	require.NoError(t, pr.ReadWithContext(t.Context(), &rows))
+	require.Equal(t, []destRow{{Count: 42}}, rows)
 }
 
 func TestReadUint64Destinations(t *testing.T) {
@@ -2007,4 +2011,51 @@ func TestReadRejectsInvalidDestination(t *testing.T) {
 	got := make([]Record, 1)
 	require.NoError(t, pr.Read(&got))
 	require.Equal(t, "0", got[0].Str1)
+}
+
+func TestReadRetriesIncompatibleDestination(t *testing.T) {
+	type row struct {
+		Name   string  `parquet:"name=name, type=BYTE_ARRAY"`
+		Values []int32 `parquet:"name=values, type=INT32, repetitiontype=REPEATED"`
+	}
+	want := []row{{"first", []int32{1, 2}}, {"second", []int32{3}}, {"third", []int32{4, 5, 6}}}
+	ctx := t.Context()
+	f := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(ctx, f, new(row))
+	require.NoError(t, err)
+	for _, r := range want {
+		require.NoError(t, pw.WriteWithContext(ctx, r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	for _, tc := range []struct {
+		name    string
+		batch   int
+		partial bool
+	}{
+		{"one", 1, false},
+		{"past_end", len(want) + 1, false},
+		{"partial", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(f.Bytes()), new(row))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+			bad := make([]int32, tc.batch)
+			if tc.partial {
+				path := common.PathToStr([]string{pr.SchemaHandler.GetRootInName(), "Name"})
+				require.ErrorContains(t, pr.ReadPartialWithContext(ctx, &bad, path), "cannot convert")
+			} else {
+				require.ErrorContains(t, pr.ReadWithContext(ctx, &bad), "cannot convert")
+			}
+			require.Equal(t, make([]int32, tc.batch), bad)
+			for _, r := range want {
+				got := make([]row, 1)
+				require.NoError(t, pr.ReadWithContext(ctx, &got))
+				require.Equal(t, []row{r}, got)
+			}
+			got := make([]row, 1)
+			require.NoError(t, pr.ReadWithContext(ctx, &got))
+			require.Empty(t, got)
+		})
+	}
 }
