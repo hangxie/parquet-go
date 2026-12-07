@@ -2,6 +2,7 @@ package marshal
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 
@@ -20,7 +21,9 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 	// Test direct call to handleOldListLeaf
 	ol := OldList{Array: []int32{}}
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), int32(42), false))
-	require.Equal(t, []int32{42}, ol.Array)
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), -3.0, false))
+	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), 1.9, false), "expected a finite, in-range integer")
+	require.Equal(t, []int32{42, -3}, ol.Array)
 
 	// A UINT_32 element is the unsigned number in a wider slice, as a scalar field's value is
 	type WideList struct {
@@ -28,6 +31,7 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 	}
 	wl := WideList{}
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), int32(-1), true))
+	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), -1.0, false), "expected a finite, in-range integer")
 	require.Equal(t, []uint64{4294967295}, wl.Array)
 
 	// A platform-sized element is refused, as a scalar field is
@@ -206,33 +210,45 @@ func TestIsOldListFormat(t *testing.T) {
 }
 
 func TestSetPrimitiveValueIntegerRange(t *testing.T) {
+	const invalidFloat = "expected a finite, in-range integer"
 	type count int8
 	for _, tc := range []struct {
-		value any
-		field any
-		fits  bool
+		value     any
+		field     any
+		wantError string
 	}{
-		{int32(127), count(127), true},
-		{int32(-128), int8(-128), true},
-		{int32(1000), count(0), false},
-		{int32(-129), int8(0), false},
-		{int64(1 << 31), int32(0), false},
-		{int64(-1), uint64(0), false},
-		{int32(255), uint8(255), true},
-		{int32(256), uint8(0), false},
-		{uint32(128), int8(0), false},
-		{uint32(255), uint8(255), true},
-		{uint32(256), uint8(0), false},
-		{uint64(1 << 63), int64(0), false},
-		{uint64(1<<63 - 1), int64(1<<63 - 1), true},
+		{int32(127), count(127), ""},
+		{int32(-128), int8(-128), ""},
+		{int32(1000), count(0), "out of range"},
+		{int32(-129), int8(0), "out of range"},
+		{int64(1 << 31), int32(0), "out of range"},
+		{int64(-1), uint64(0), "out of range"},
+		{int32(255), uint8(255), ""},
+		{int32(256), uint8(0), "out of range"},
+		{uint32(128), int8(0), "out of range"},
+		{uint32(255), uint8(255), ""},
+		{uint32(256), uint8(0), "out of range"},
+		{uint64(1 << 63), int64(0), "out of range"},
+		{uint64(1<<63 - 1), int64(1<<63 - 1), ""},
+		{-0x1p63, int64(math.MinInt64), ""},
+		{math.Nextafter(-0x1p63, math.Inf(-1)), int64(0), invalidFloat},
+		{0x1p63, int64(0), invalidFloat},
+		{0x1p63, uint64(1 << 63), ""},
+		{math.Nextafter(0x1p64, 0), uint64(0xfffffffffffff800), ""},
+		{0x1p64, uint64(0), invalidFloat},
+		{math.Copysign(0, -1), uint8(0), ""},
+		{1.9, int8(0), invalidFloat},
+		{math.NaN(), int32(0), invalidFloat},
+		{math.Inf(-1), int64(0), invalidFloat},
+		{math.Inf(1), uint64(0), invalidFloat},
 	} {
 		t.Run(fmt.Sprintf("%T(%v) to %T", tc.value, tc.value, tc.field), func(t *testing.T) {
 			dst := reflect.New(reflect.TypeOf(tc.field)).Elem()
 			err := setPrimitiveValue(dst, tc.value)
-			if tc.fits {
+			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {
-				require.ErrorContains(t, err, "out of range")
+				require.ErrorContains(t, err, tc.wantError)
 			}
 			require.Equal(t, tc.field, dst.Interface())
 		})
