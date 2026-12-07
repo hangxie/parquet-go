@@ -950,3 +950,38 @@ func TestCSVWriterColumnCompressionLevels(t *testing.T) {
 		return NewCSVWriterFromWriterWithContext(t.Context(), tags, buf, opts...)
 	}, []any{value, value, value}, value)
 }
+
+func TestCSVWriterRejectsInvalidRow(t *testing.T) {
+	require.ErrorContains(t, new(CSVWriter).WriteString([]*string{}), "schema handler not initialized")
+	w, err := NewCSVWriterFromWriter([]string{"name=id, type=INT32"}, new(bytes.Buffer))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		write func(any) error
+		row   any
+		want  string
+	}{
+		{"short", w.Write, []any{}, "got 0, want 1"},
+		{"long", w.Write, []any{1, 2}, "got 2, want 1"},
+		{"nil", w.Write, nil, "nil row"},
+		{"nil_pointer", w.Write, (*[]any)(nil), "nil row"},
+		{"wrong_type", w.Write, []int{1}, "expected []any"},
+		{"short_string", w.WriteString, []*string{}, "got 0, want 1"},
+		{"long_string", w.WriteString, []*string{nil, common.ToPtr("2")}, "got 2, want 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorContains(t, tc.write(tc.row), tc.want)
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, w.WriteWithContext(ctx, nil), context.Canceled)
+	row := []any{int32(7)}
+	require.NoError(t, w.Write(&row))
+	require.NoError(t, w.WriteString([]*string{common.ToPtr("8")}))
+	require.NoError(t, w.WriteStop())
+	require.EqualValues(t, 2, w.Footer.NumRows)
+	require.ErrorContains(t, w.Write(row), "writer stopped")
+	require.ErrorContains(t, w.WriteString([]*string{}), "writer stopped")
+	require.ErrorContains(t, w.WriteString([]*string{common.ToPtr("invalid")}), "writer stopped")
+}

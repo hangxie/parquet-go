@@ -743,3 +743,19 @@ func TestWriteStopAfterFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteRejectsNilRow(t *testing.T) {
+	type row struct {
+		ID int32 `parquet:"name=id, type=INT32"`
+	}
+	pw, _, err := createTestParquetWriter(new(row))
+	require.NoError(t, err)
+	for name, value := range map[string]any{"nil": nil, "nil_pointer": (*row)(nil)} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, pw.Write(value), "nil row")
+		})
+	}
+	require.NoError(t, pw.Write(&row{ID: 1}))
+	require.NoError(t, pw.WriteStop())
+	require.EqualValues(t, 1, pw.Footer.NumRows)
+}

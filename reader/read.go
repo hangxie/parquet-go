@@ -161,18 +161,20 @@ func (pr *ParquetReader) resolvePartialPrefix(prefixPath string) (string, error)
 }
 
 func (pr *ParquetReader) read(dstInterface any, prefixPath string) error {
-	if dstInterface == nil {
-		return fmt.Errorf("dstInterface is nil")
+	ptr := reflect.ValueOf(dstInterface)
+	if ptr.Kind() != reflect.Pointer || ptr.Elem().Kind() != reflect.Slice {
+		return fmt.Errorf("read destination must be a non-nil pointer to a slice, got %T", dstInterface)
 	}
-	tmap := make(map[string]*layout.Table)
-	num := reflect.ValueOf(dstInterface).Elem().Len()
+	dst := ptr.Elem()
+	num := dst.Len()
 	if num <= 0 {
 		return nil
 	}
 	if len(pr.SchemaHandler.ValueColumns) == 0 {
-		pr.readNoColumnRows(reflect.ValueOf(dstInterface).Elem())
+		pr.readNoColumnRows(dst)
 		return nil
 	}
+	tmap := make(map[string]*layout.Table)
 	if err := pr.fetchColumnData(num, prefixPath, tmap); err != nil {
 		return fmt.Errorf("fetch column data: %w", err)
 	}

@@ -83,9 +83,7 @@ func TestParquetReader_ReadPartial(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "path not found")
 
-	err = pr.ReadPartial(nil, nameField)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "dstInterface is nil")
+	require.ErrorContains(t, pr.ReadPartial(nil, nameField), "non-nil pointer to a slice")
 }
 
 func TestParquetReader_ReadPartial_SiblingPrefix(t *testing.T) {
@@ -1989,4 +1987,24 @@ func TestReadOptionalVariantPointers(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestReadRejectsInvalidDestination(t *testing.T) {
+	pr, err := parquetReader()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStop()) }()
+	for name, dst := range map[string]any{
+		"struct_pointer":    new(Record),
+		"slice_value":       []Record{{}},
+		"nil_slice_pointer": (*[]Record)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, pr.Read(dst), "non-nil pointer to a slice")
+		})
+	}
+	var empty []Record
+	require.NoError(t, pr.Read(&empty))
+	got := make([]Record, 1)
+	require.NoError(t, pr.Read(&got))
+	require.Equal(t, "0", got[0].Str1)
 }
