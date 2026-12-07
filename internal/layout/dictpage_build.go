@@ -25,7 +25,7 @@ func tableToPlainFallback(table *Table, start int, opt PageWriteOption) ([]*Page
 func checkRequiredNil(table *Table, idx int) error {
 	if table.Schema.GetRepetitionType() == parquet.FieldRepetitionType_REQUIRED &&
 		table.DefinitionLevels[idx] == table.MaxDefinitionLevel {
-		return fmt.Errorf("nil value encountered for REQUIRED field %s at index %d", table.Path, idx)
+		return fmt.Errorf("nil value encountered for REQUIRED field at index %d", idx)
 	}
 	return nil
 }

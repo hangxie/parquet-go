@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 )
 
 // lookupColumnKey returns the configured key for a metadata PathInSchema.
@@ -38,26 +39,25 @@ func (pr *ParquetReader) validateColumnKeyPaths() error {
 	valid := pr.leafColumnFullExternalPaths()
 	normalized := make(map[string][]byte, len(pr.columnKeys))
 	for path, key := range pr.columnKeys {
-		fullPath := common.PathToStr(append([]string{rootExName}, common.StrToPath(path)...))
+		parts := common.StrToPath(path)
+		fullPath := common.PathToStr(append([]string{rootExName}, parts...))
 		matchedPath, ok, ambiguous := pr.matchLeafColumnFullExternalPath(valid, fullPath)
 		if ambiguous {
 			return fmt.Errorf(
-				"WithColumnKey: path %q resolves to %q, which ambiguously matches multiple schema columns when WithCaseInsensitive is enabled",
-				strings.ReplaceAll(path, common.ParGoPathDelimiter, "."),
-				strings.ReplaceAll(fullPath, common.ParGoPathDelimiter, "."),
+				"WithColumnKey: path %s ambiguously matches multiple schema columns when WithCaseInsensitive is enabled",
+				columnpath.Format(parts),
 			)
 		}
 		if !ok {
 			return fmt.Errorf(
-				"WithColumnKey: path %q resolves to %q, which does not match any schema column",
-				strings.ReplaceAll(path, common.ParGoPathDelimiter, "."),
-				strings.ReplaceAll(fullPath, common.ParGoPathDelimiter, "."),
+				"WithColumnKey: path %s does not match any schema column",
+				columnpath.Format(parts),
 			)
 		}
 		if _, exists := normalized[matchedPath]; exists {
 			return fmt.Errorf(
-				"WithColumnKey: multiple configured paths resolve to schema column %q",
-				strings.ReplaceAll(matchedPath, common.ParGoPathDelimiter, "."),
+				"WithColumnKey: multiple configured paths resolve to schema column %s",
+				columnpath.Format(common.StrToPath(strings.TrimPrefix(matchedPath, rootExName+common.ParGoPathDelimiter))),
 			)
 		}
 		normalized[matchedPath] = key

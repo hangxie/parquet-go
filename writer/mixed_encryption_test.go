@@ -798,7 +798,7 @@ func TestColumnEncryptedInvalidPathFailsValidation(t *testing.T) {
 				tc.opt,
 			)
 			require.Error(t, err)
-			require.ErrorContains(t, err, `path "invalid_name" resolves to "parquet_go_root.invalid_name"`)
+			require.ErrorContains(t, err, `path invalid_name does not match any schema column`)
 			require.ErrorContains(t, err, "does not match any schema column")
 		})
 	}

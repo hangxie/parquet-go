@@ -3,9 +3,9 @@ package marshal
 import (
 	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -37,9 +37,9 @@ func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[
 		(keySchema.LogicalType == nil || !keySchema.LogicalType.IsSetVARIANT())
 	rlNow, _ := schemaHandler.MaxRepetitionLevel(common.StrToPath(pathStr))
 	writeKey := func(j int, key reflect.Value, stack []*Node) ([]*Node, error) {
-		val, err := d.decodeMapKey(key.String(), keyPath.Path, keySchema, structKey)
+		val, err := d.decodeMapKey(key.String(), keySchema, structKey)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("at %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, keyPath.Path), err)
 		}
 		newNode := nodeBuf.GetNode()
 		newNode.PathMap = keyPath
@@ -57,7 +57,7 @@ func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[
 	// Keys are written here rather than from the stack, so each can be compared with the
 	// Parquet values the others wrote. Values still follow on the stack, in the same order.
 	var err error
-	if stack, err = d.writeMapKeys(keys, keyPath.Path, res, stack, writeKey); err != nil {
+	if stack, err = d.writeMapKeys(keys, keyPath.Path, schemaHandler, res, stack, writeKey); err != nil {
 		return nil, err
 	}
 	for j := len(keys) - 1; j >= 0; j-- {
@@ -82,18 +82,18 @@ func (d *jsonRowDecoder) marshalJSONRealMap(node *Node, pathStr string, res map[
 	return stack, nil
 }
 
-// decodeMapKey reads a MAP property name as a value of the key column at keyPath.
-func (d *jsonRowDecoder) decodeMapKey(name, keyPath string, keySchema *parquet.SchemaElement, structKey bool) (reflect.Value, error) {
+// decodeMapKey reads a MAP property name as a value of the key column in its Parquet type.
+func (d *jsonRowDecoder) decodeMapKey(name string, keySchema *parquet.SchemaElement, structKey bool) (reflect.Value, error) {
 	if structKey {
 		object, err := d.decodeStructKey(name)
 		if err != nil {
-			return reflect.Value{}, fmt.Errorf("decode struct MAP key at %s: %w", keyPath, err)
+			return reflect.Value{}, fmt.Errorf("decode struct MAP key: %w", err)
 		}
 		return reflect.ValueOf(object), nil
 	}
 	scalar, err := types.JSONMapKeyValue(name, keySchema)
 	if err != nil {
-		return reflect.Value{}, fmt.Errorf("decode MAP key at %s: %w", keyPath, err)
+		return reflect.Value{}, fmt.Errorf("decode MAP key: %w", err)
 	}
 	return reflect.ValueOf(scalar), nil
 }
@@ -110,7 +110,7 @@ func marshalJSONStruct(node *Node, res map[string]*layout.Table, schemaHandler *
 		}
 		if previous, ok := keysMap[field]; ok {
 			other := keys[previous].String()
-			path := strings.ReplaceAll(schemaHandler.InPathToExPath[child.Path], common.ParGoPathDelimiter, ".")
+			path := columnpath.FromInternal(schemaHandler.InPathToExPath, child.Path)
 			return nil, fmt.Errorf("JSON properties %q and %q both map to field %s", min(name, other), max(name, other), path)
 		}
 		keysMap[field] = j
@@ -190,7 +190,7 @@ func marshalJSONPrimitive(node *Node, se *parquet.SchemaElement, res map[string]
 	table := res[node.PathMap.Path]
 	val, err := types.JSONTypeToParquetTypeWithLogical(node.Val, se.Type, se.ConvertedType, se.LogicalType, int(se.GetTypeLength()), int(se.GetScale()), opts...)
 	if err != nil {
-		return fmt.Errorf("convert JSON value for %s: %w", node.PathMap.Path, err)
+		return fmt.Errorf("convert JSON value: %w", err)
 	}
 	table.Values = append(table.Values, val)
 	table.DefinitionLevels = append(table.DefinitionLevels, node.DL)
@@ -224,13 +224,13 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 	se := schemaHandler.SchemaElements[schemaIndex]
 
 	if newStack, handled, err := HandleVariant(node, se, res, schemaHandler, nodeBuf, stack); err != nil {
-		return nil, fmt.Errorf("handle variant for %s: %w", pathStr, err)
+		return nil, fmt.Errorf("handle variant for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 	} else if handled {
 		return newStack, nil
 	}
 
 	if newStack, handled, err := HandleUnknown(node, se, res, stack); err != nil {
-		return nil, fmt.Errorf("handle UNKNOWN for %s: %w", pathStr, err)
+		return nil, fmt.Errorf("column %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 	} else if handled {
 		return newStack, nil
 	}
@@ -246,17 +246,17 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 		case isMapColumn(se):
 			return d.marshalJSONRealMap(node, pathStr, res, schemaHandler, nodeBuf, stack, opts)
 		case isListColumn(se):
-			return nil, fmt.Errorf("column %s is a LIST and cannot take a JSON object", pathStr)
+			return nil, fmt.Errorf("column %s is a LIST and cannot take a JSON object", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr))
 		case isGroup(schemaHandler, schemaIndex):
 			return marshalJSONStruct(node, res, schemaHandler, nodeBuf, stack)
 		case se.LogicalType != nil && (se.LogicalType.IsSetGEOMETRY() || se.LogicalType.IsSetGEOGRAPHY()):
 			// The one primitive column whose value is an object: every geospatial
 			// rendering is one, so the converter takes it whole.
 			if err := marshalJSONPrimitive(node, se, res, opts); err != nil {
-				return nil, fmt.Errorf("marshal JSON primitive for %s: %w", pathStr, err)
+				return nil, fmt.Errorf("marshal JSON primitive for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 			}
 		default:
-			return nil, fmt.Errorf("column %s is primitive and cannot take a JSON object", pathStr)
+			return nil, fmt.Errorf("column %s is primitive and cannot take a JSON object", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr))
 		}
 	case reflect.Slice:
 		switch {
@@ -265,11 +265,11 @@ func (d *jsonRowDecoder) processJSONNode(node *Node, res map[string]*layout.Tabl
 		case se.GetRepetitionType() == parquet.FieldRepetitionType_REPEATED:
 			stack = marshalJSONRepeated(node, pathStr, res, schemaHandler, nodeBuf, stack)
 		default:
-			return nil, fmt.Errorf("column %s is not repeated and cannot take a JSON array", pathStr)
+			return nil, fmt.Errorf("column %s is not repeated and cannot take a JSON array", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr))
 		}
 	default:
 		if err := marshalJSONPrimitive(node, se, res, opts); err != nil {
-			return nil, fmt.Errorf("marshal JSON primitive for %s: %w", pathStr, err)
+			return nil, fmt.Errorf("marshal JSON primitive for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 		}
 	}
 	return stack, nil

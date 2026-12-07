@@ -992,7 +992,7 @@ func TestConvertToJSONFriendly_InconsistentSchemaHandler(t *testing.T) {
 
 			_, err = ConvertToJSONFriendly(tt.input, sh)
 			require.ErrorContains(t, err, "schema handler is inconsistent")
-			require.ErrorContains(t, err, common.ParGoRootInName+"."+tt.field)
+			require.ErrorContains(t, err, `path "`+strings.ToLower(tt.field)+`"`)
 		})
 	}
 }

@@ -3,9 +3,9 @@ package writer
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/encryption"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
@@ -91,7 +91,7 @@ func (pw *ParquetWriter) keyForEncryptedColumn(column *parquet.ColumnChunk) ([]b
 	}
 	return nil, fmt.Errorf(
 		"missing encryption key for column %s",
-		strings.ReplaceAll(pw.fullExternalColumnPath(columnKey.GetPathInSchema()), common.ParGoPathDelimiter, "."),
+		columnpath.Format(columnKey.GetPathInSchema()),
 	)
 }
 
@@ -114,12 +114,7 @@ func (pw *ParquetWriter) validateEncryptionColumnKeys() error {
 	for path, entry := range pw.encryptionState.columnKeys {
 		fullPath, ok := pw.fullInternalOptionPath(path, valid)
 		if !ok {
-			fullExternalPath := common.PathToStr(append([]string{pw.SchemaHandler.GetRootExName()}, common.StrToPath(path)...))
-			return fmt.Errorf(
-				"WithColumnEncrypted: path %q resolves to %q, which does not match any schema column",
-				strings.ReplaceAll(path, common.ParGoPathDelimiter, "."),
-				strings.ReplaceAll(fullExternalPath, common.ParGoPathDelimiter, "."),
-			)
+			return fmt.Errorf("WithColumnEncrypted: path %s does not match any schema column", columnpath.Format(common.StrToPath(path)))
 		}
 		normalized[fullPath] = entry
 	}
@@ -173,17 +168,6 @@ func (pw *ParquetWriter) fullInternalColumnPath(path []string) string {
 		return inPath
 	}
 	return pathStr
-}
-
-func (pw *ParquetWriter) fullExternalColumnPath(path []string) string {
-	if pw.SchemaHandler == nil {
-		return common.PathToStr(path)
-	}
-	fullIn := pw.fullInternalColumnPath(path)
-	if exPath, ok := pw.SchemaHandler.InPathToExPath[fullIn]; ok {
-		return exPath
-	}
-	return common.PathToStr(append([]string{pw.SchemaHandler.GetRootExName()}, path...))
 }
 
 func (pw *ParquetWriter) columnCryptoMetadata(path []string, classification columnEncryptionClassification) *parquet.ColumnCryptoMetaData {

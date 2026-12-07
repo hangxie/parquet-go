@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/annotation"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -334,7 +336,7 @@ func (s *unmarshalState) processValue(root reflect.Value, prefixIndex int, tc *t
 			return setPrimitiveValue(po, val)
 		}
 		if err != nil {
-			return fmt.Errorf("process value at index %d for %v: %w", index, tc.path, err)
+			return fmt.Errorf("process value at index %d for %v: %w", index, columnpath.FromInternal(s.schemaHandler.InPathToExPath, common.PathToStr(tc.path)), err)
 		}
 		if done {
 			return nil

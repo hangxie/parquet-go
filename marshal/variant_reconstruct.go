@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/schema"
 	"github.com/hangxie/parquet-go/v3/types"
@@ -102,7 +103,7 @@ func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, ta
 		// Check definition level to see if value is present
 		maxDL, err := r.SchemaHandler.MaxDefinitionLevel(table.Path)
 		if err != nil {
-			return nil, fmt.Errorf("max definition level for %v: %w", table.Path, err)
+			return nil, fmt.Errorf("max definition level for %v: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 		}
 		if table.DefinitionLevels[i] >= maxDL {
 			values = append(values, table.Values[i])
@@ -119,7 +120,7 @@ func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, ta
 	isRepeated := false
 	maxRL, err := r.SchemaHandler.MaxRepetitionLevel(table.Path)
 	if err != nil {
-		return nil, fmt.Errorf("max repetition level for %v: %w", table.Path, err)
+		return nil, fmt.Errorf("max repetition level for %v: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 	}
 	if maxRL > 0 {
 		isRepeated = true
@@ -137,20 +138,20 @@ func (r *variantReconstructor) reconstructVariantGroup(
 ) (any, error) {
 	metadataValues, metadataSet, err := r.reconstructChildValues(pathPrefix, names.meta, rowIdx, tableBgn, tableEnd, nil)
 	if err != nil {
-		return nil, fmt.Errorf("variant %s metadata: %w", pathPrefix, err)
+		return nil, fmt.Errorf("variant %s metadata: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, pathPrefix), err)
 	}
 	valueValues, valueSet, err := r.reconstructChildValues(pathPrefix, names.value, rowIdx, tableBgn, tableEnd, nil)
 	if err != nil {
-		return nil, fmt.Errorf("variant %s value: %w", pathPrefix, err)
+		return nil, fmt.Errorf("variant %s value: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, pathPrefix), err)
 	}
 
 	typedMeta, err := metadataForElements(metadataValues, metadata)
 	if err != nil {
-		return nil, fmt.Errorf("variant %s: %w", pathPrefix, err)
+		return nil, fmt.Errorf("variant %s: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, pathPrefix), err)
 	}
 	typedValueValues, typedValueSet, err := r.reconstructChildValues(pathPrefix, names.typed, rowIdx, tableBgn, tableEnd, typedMeta)
 	if err != nil {
-		return nil, fmt.Errorf("variant %s typed value: %w", pathPrefix, err)
+		return nil, fmt.Errorf("variant %s typed value: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, pathPrefix), err)
 	}
 
 	if !metadataSet && !valueSet && !typedValueSet {
@@ -220,7 +221,7 @@ func (r *variantReconstructor) reconstructValue(pathPrefix string, rowIdx int, t
 func (r *variantReconstructor) Reconstruct(rowIdx int, tableBgn, tableEnd map[string]int) (types.Variant, error) {
 	val, err := r.reconstructValue(r.Path, rowIdx, tableBgn, tableEnd, nil)
 	if err != nil {
-		return types.Variant{}, fmt.Errorf("reconstruct variant at %s row %d: %w", r.Path, rowIdx, err)
+		return types.Variant{}, fmt.Errorf("reconstruct variant at %s row %d: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, r.Path), rowIdx, err)
 	}
 	if val == nil {
 		// Return a NULL variant
@@ -234,7 +235,7 @@ func (r *variantReconstructor) Reconstruct(rowIdx int, tableBgn, tableEnd map[st
 	}
 	v, err := types.AnyToVariant(val)
 	if err != nil {
-		return types.Variant{}, fmt.Errorf("failed to encode reconstructed value at %s: %w", r.Path, err)
+		return types.Variant{}, fmt.Errorf("failed to encode reconstructed value at %s: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, r.Path), err)
 	}
 	return v, nil
 }

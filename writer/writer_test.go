@@ -375,6 +375,7 @@ func TestParquetWriter(t *testing.T) {
 		}
 		stopErr := pw.WriteStop()
 		require.Error(t, stopErr)
+		require.ErrorContains(t, stopErr, "column [x]")
 		require.Contains(t, stopErr.Error(), "nil value encountered for REQUIRED field")
 
 		stopErr = pw.WriteStop()
@@ -862,7 +863,7 @@ func TestWriteInt96ValueWidth(t *testing.T) {
 				}
 				err = errors.Join(err, pw.WriteStop())
 				require.ErrorContains(t, err, "INT96 value of length 11 does not match column length 12")
-				require.ErrorContains(t, err, "column [Parquet_go_root.Ts]")
+				require.ErrorContains(t, err, "column [ts]")
 			})
 		}
 	}

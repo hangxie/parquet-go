@@ -3,9 +3,9 @@ package writer
 import (
 	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/schematree"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -66,7 +66,7 @@ func (pw *ParquetWriter) validateSchemaForWrite() error {
 // columnPath names a schema element for an error message, preferring its full path.
 func (pw *ParquetWriter) columnPath(idx int) string {
 	if path, ok := pw.SchemaHandler.IndexMap[int32(idx)]; ok {
-		return strings.Join(common.StrToPath(path), ".")
+		return columnpath.FromInternal(pw.SchemaHandler.InPathToExPath, path)
 	}
 	return pw.SchemaHandler.SchemaElements[idx].Name
 }
@@ -119,7 +119,7 @@ func validateOptionalFields(t reflect.Type, path []string) error {
 			f.Type.Kind() != reflect.Pointer &&
 			(f.Type.Kind() != reflect.Interface || tag.Type != "VARIANT") {
 			return fmt.Errorf("field [%s]: OPTIONAL requires a pointer, got %s",
-				strings.Join(fieldPath, "."), f.Type)
+				columnpath.Format(fieldPath), f.Type)
 		}
 		if err := validateOptionalFields(f.Type, fieldPath); err != nil {
 			return err

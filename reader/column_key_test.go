@@ -398,7 +398,7 @@ func TestColumnEncryptionDistinguishesDottedNameFromNestedPath(t *testing.T) {
 		data := writeFile(t, literalRootless)
 
 		require.NoError(t, probe(t, data, nestedFull))
-		require.ErrorContains(t, probe(t, data, literalFull), "decryption key required")
+		require.ErrorContains(t, probe(t, data, literalFull), `decryption key required for column "a.b"`)
 		require.Equal(t, []any{literalV0, literalV1}, readWithKey(t, data, literalRootless, literalFull))
 	})
 
@@ -407,7 +407,7 @@ func TestColumnEncryptionDistinguishesDottedNameFromNestedPath(t *testing.T) {
 		data := writeFile(t, nestedRootless)
 
 		require.NoError(t, probe(t, data, literalFull))
-		require.ErrorContains(t, probe(t, data, nestedFull), "decryption key required")
+		require.ErrorContains(t, probe(t, data, nestedFull), "decryption key required for column a.b")
 		require.Equal(t, []any{nestedV0, nestedV1}, readWithKey(t, data, nestedRootless, nestedFull))
 	})
 }

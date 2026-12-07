@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -45,7 +46,7 @@ func (m *columnSchemaMapping) validate(requested *schema.SchemaHandler, fileSche
 }
 
 func validateLeaf(requested *schema.SchemaHandler, path string, index int32, elements []*parquet.SchemaElement, external []string) error {
-	name := strings.Join(external, ".")
+	name := columnpath.Format(external)
 	want, got := requested.SchemaElements[index], elements[len(elements)-1]
 	if want.GetType() != got.GetType() {
 		return fmt.Errorf("column %s: physical type %s in reader schema, %s in file", name, want.GetType(), got.GetType())
@@ -62,7 +63,7 @@ func validateLeaf(requested *schema.SchemaHandler, path string, index int32, ele
 		}
 		got := elements[i].GetRepetitionType()
 		if want != got {
-			return fmt.Errorf("column %s: repetition at %s is %s in reader schema, %s in file", name, strings.Join(external[:i+1], "."), want, got)
+			return fmt.Errorf("column %s: repetition at %s is %s in reader schema, %s in file", name, columnpath.Format(external[:i+1]), want, got)
 		}
 	}
 	return nil
@@ -139,7 +140,7 @@ func (m *columnSchemaMapping) foldedLeaves(requested *schema.SchemaHandler, path
 func (m *columnSchemaMapping) leafNames(leaves []int) string {
 	names := make([]string, len(leaves))
 	for i, leaf := range leaves {
-		names[i] = strings.Join(elementNames(m.leafPaths[leaf]), ".")
+		names[i] = columnpath.Format(elementNames(m.leafPaths[leaf]))
 	}
 	return strings.Join(names, ", ")
 }

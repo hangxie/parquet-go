@@ -810,7 +810,21 @@ func TestBloomFilterGroupPath(t *testing.T) {
 	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
 
 	_, err = pr.BloomFilterSize(ctx, "X", 0)
-	require.EqualError(t, err, `column "X" not found in row group 0`)
+	require.EqualError(t, err, `column X not found in row group 0`)
 	_, err = pr.BloomFilterCheckWithContext(ctx, "X", 0, int32(1))
-	require.EqualError(t, err, `column "X" not found in row group 0`)
+	require.EqualError(t, err, `column X not found in row group 0`)
+
+	for _, tc := range []struct {
+		parts []string
+		want  string
+	}{
+		{[]string{"customer", "field", "nope"}, "column customer.field.nope not found in row group 0"},
+		{[]string{"customer", "field.nope"}, `column customer."field.nope" not found in row group 0`},
+		{[]string{""}, `column "" not found in row group 0`},
+		{[]string{"a\nb"}, `column "a\nb" not found in row group 0`},
+		{[]string{"x\tid "}, `column "x\tid " not found in row group 0`},
+	} {
+		_, err := pr.BloomFilterSize(ctx, common.PathToStr(tc.parts), 0)
+		require.EqualError(t, err, tc.want)
+	}
 }

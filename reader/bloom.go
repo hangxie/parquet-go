@@ -6,6 +6,7 @@ import (
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/bloomfilter"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/source"
 )
@@ -99,7 +100,7 @@ func (pr *ParquetReader) locateColumnChunk(columnPath string, rowGroupIndex int)
 	rootPath := common.PathToStr([]string{pr.SchemaHandler.GetRootExName(), columnPath})
 	inPath, err := pr.SchemaHandler.ConvertToInPathStr(rootPath)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("column %q not found in row group %d", columnPath, rowGroupIndex)
+		return nil, nil, 0, fmt.Errorf("column %s not found in row group %d", columnpath.Format(common.StrToPath(columnPath)), rowGroupIndex)
 	}
 
 	leaf := pr.columnSchema.leafOrdinal(pr.SchemaHandler, pr.fileSchemaHandler, inPath, pr.caseInsensitive)
@@ -110,7 +111,7 @@ func (pr *ParquetReader) locateColumnChunk(columnPath string, rowGroupIndex int)
 		return nil, nil, 0, err
 	}
 	if i < 0 {
-		return nil, nil, 0, fmt.Errorf("column %q not found in row group %d", columnPath, rowGroupIndex)
+		return nil, nil, 0, fmt.Errorf("column %s not found in row group %d", columnpath.Format(common.StrToPath(columnPath)), rowGroupIndex)
 	}
 	return rg, rg.Columns[i], i, nil
 }
@@ -125,7 +126,7 @@ func (pr *ParquetReader) checkFixedWidth(columnPath string, columnOrdinal int, p
 		// The chunk ordinal identifies the leaf even when the reader reorders columns.
 		leaf := fileLeaf(pr.Footer, columnOrdinal)
 		if leaf == nil || leaf.GetType() != pT {
-			return fmt.Errorf("column [%s]: chunk %d has no FIXED_LEN_BYTE_ARRAY leaf in the file schema", columnPath, columnOrdinal)
+			return fmt.Errorf("column [%s]: chunk %d has no FIXED_LEN_BYTE_ARRAY leaf in the file schema", columnpath.Format(common.StrToPath(columnPath)), columnOrdinal)
 		}
 		width = int(leaf.GetTypeLength())
 	default:
@@ -142,7 +143,7 @@ func (pr *ParquetReader) checkFixedWidth(columnPath string, columnOrdinal int, p
 		return nil
 	}
 	if width > 0 && n != width {
-		return fmt.Errorf("column [%s]: %s value of length %d does not match column length %d", columnPath, pT, n, width)
+		return fmt.Errorf("column [%s]: %s value of length %d does not match column length %d", columnpath.Format(common.StrToPath(columnPath)), pT, n, width)
 	}
 	return nil
 }

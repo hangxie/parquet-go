@@ -13,7 +13,7 @@ import (
 
 // Encoding values
 func (page *Page) EncodingValues(valuesBuf []any) ([]byte, error) {
-	if err := checkFixedLenByteArrayWidths(page.Schema, page.Path, valuesBuf); err != nil {
+	if err := checkFixedLenByteArrayWidths(page.Schema, valuesBuf); err != nil {
 		return nil, err
 	}
 	encodingMethod := parquet.Encoding_PLAIN
@@ -180,7 +180,7 @@ func (page *Page) dataPageCompress(compressType parquet.CompressionCodec, c *com
 			// DefinitionLevel == MaxDefinitionLevel means we're at a leaf that should have a value
 			if page.Schema.GetRepetitionType() == parquet.FieldRepetitionType_REQUIRED &&
 				page.DataTable.DefinitionLevels[i] == page.DataTable.MaxDefinitionLevel {
-				return nil, fmt.Errorf("nil value encountered for REQUIRED field %s at index %d", page.DataTable.Path, i)
+				return nil, fmt.Errorf("nil value encountered for REQUIRED field at index %d", i)
 			}
 			// Null value for optional field - need to allocate valuesBuf if not already done
 			if valuesBuf == nil {
@@ -267,7 +267,7 @@ func (page *Page) dataPageV2Compress(compressType parquet.CompressionCodec, c *c
 			// DefinitionLevel == MaxDefinitionLevel means we're at a leaf that should have a value
 			if page.Schema.GetRepetitionType() == parquet.FieldRepetitionType_REQUIRED &&
 				page.DataTable.DefinitionLevels[i] == page.DataTable.MaxDefinitionLevel {
-				return nil, nil, nil, fmt.Errorf("nil value encountered for REQUIRED field %s at index %d", page.DataTable.Path, i)
+				return nil, nil, nil, fmt.Errorf("nil value encountered for REQUIRED field at index %d", i)
 			}
 			// Skip nil values for optional fields
 			continue

@@ -116,25 +116,25 @@ func TestValidateSchemaForWrite(t *testing.T) {
 			fromSchemaList(common.ToPtr(int32(4))), "",
 		},
 		"schema-list-length-nil": {
-			fromSchemaList(nil), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
+			fromSchemaList(nil), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
 		},
 		"schema-list-length-zero": {
-			fromSchemaList(common.ToPtr(int32(0))), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
+			fromSchemaList(common.ToPtr(int32(0))), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
 		},
 		"schema-list-length-negative": {
-			fromSchemaList(common.ToPtr(int32(-1))), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got -1",
+			fromSchemaList(common.ToPtr(int32(-1))), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got -1",
 		},
 		"schema-handler-length-given": {
 			fromSchemaHandler(common.ToPtr(int32(4))), "",
 		},
 		"schema-handler-length-nil": {
-			fromSchemaHandler(nil), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
+			fromSchemaHandler(nil), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
 		},
 		"schema-handler-length-zero": {
-			fromSchemaHandler(common.ToPtr(int32(0))), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
+			fromSchemaHandler(common.ToPtr(int32(0))), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got 0",
 		},
 		"schema-handler-length-negative": {
-			fromSchemaHandler(common.ToPtr(int32(-1))), "column [Parquet_go_root.V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got -1",
+			fromSchemaHandler(common.ToPtr(int32(-1))), "column [V]: FIXED_LEN_BYTE_ARRAY requires a positive length, got -1",
 		},
 		"json-schema-length-given": {
 			fromJSONSchema("name=V, type=FIXED_LEN_BYTE_ARRAY, length=4"), "",
@@ -235,7 +235,7 @@ func TestValidateDictionaryEncodings(t *testing.T) {
 				_, err := NewParquetWriterFromWriter(w, new(boolDict), WithNP(1))
 				return err
 			},
-			errMsg: "column [Parquet_go_root.Value]: dictionary encoding is not supported for BOOLEAN",
+			errMsg: "column [value]: dictionary encoding is not supported for BOOLEAN",
 		},
 		"struct-int32-dictionary-allowed": {
 			newWriter: func(w io.Writer) error {

@@ -149,7 +149,7 @@ func TestInteropPlaintextFooter_NoKey_PartialColumnRead(t *testing.T) {
 
 	encryptedPath := valueColumnPathWithLeaf(t, pr, "double_field")
 	_, _, _, err = pr.ReadColumnByPath(encryptedPath, 1)
-	require.ErrorContains(t, err, "decryption key required for column schema.double_field")
+	require.ErrorContains(t, err, "decryption key required for column double_field")
 }
 
 func TestInteropPlaintextFooter_WrongFooterKey(t *testing.T) {
@@ -576,7 +576,7 @@ func TestPlaintextFooterDefersUnreadEncryptedColumnRetrieverError(t *testing.T) 
 
 	_, _, _, err = pr.ReadColumnByPath(valueColumnPathWithLeaf(t, pr, "name"), 1)
 	require.ErrorIs(t, err, unknownKeyErr)
-	require.ErrorContains(t, err, "retrieve column key for "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "retrieve column key for name")
 }
 
 func TestResetDoesNotRequireUnreadEncryptedColumnKey(t *testing.T) {
@@ -938,13 +938,13 @@ func TestPageInspectionRejectsEncryptedColumnsWithoutKeys(t *testing.T) {
 	nameColumn := encryptedColumnIndex(t, pr, "name")
 
 	_, err = pr.GetAllPageHeaders(0, nameColumn)
-	require.ErrorContains(t, err, "decryption key required for column "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "decryption key required for column name")
 
 	_, err = pr.GetFirstDataPageHeader(0, nameColumn)
-	require.ErrorContains(t, err, "decryption key required for column "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "decryption key required for column name")
 
 	_, err = pr.ReadDictionaryPageValuesInColumn(0, nameColumn)
-	require.ErrorContains(t, err, "decryption key required for column "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "decryption key required for column name")
 }
 
 func TestReadDictionaryPageValuesByOffsetRejectsEncryptedOffset(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -141,7 +142,7 @@ func (p *ParquetSlice) Marshal(node *Node, nodeBuf *NodeBufType, stack []*Node) 
 
 	rlNow, err := p.schemaHandler.MaxRepetitionLevel(common.StrToPath(path))
 	if err != nil {
-		return nil, fmt.Errorf("max repetition level for %s: %w", path, err)
+		return nil, fmt.Errorf("max repetition level for %s: %w", columnpath.FromInternal(p.schemaHandler.InPathToExPath, path), err)
 	}
 	for j := ln - 1; j >= 0; j-- {
 		newNode := nodeBuf.GetNode()
@@ -176,7 +177,7 @@ func (p *ParquetMap) Marshal(node *Node, nodeBuf *NodeBufType, stack []*Node) ([
 
 	rlNow, err := p.schemaHandler.MaxRepetitionLevel(common.StrToPath(path))
 	if err != nil {
-		return nil, fmt.Errorf("max repetition level for %s: %w", path, err)
+		return nil, fmt.Errorf("max repetition level for %s: %w", columnpath.FromInternal(p.schemaHandler.InPathToExPath, path), err)
 	}
 	for j := len(keys) - 1; j >= 0; j-- {
 		key := keys[j]

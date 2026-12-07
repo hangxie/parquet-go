@@ -293,10 +293,10 @@ func TestEncryptedWriterColumnKeyProtectsBloomAndIndex(t *testing.T) {
 	defer func() { require.NoError(t, prMissingNameKey.ReadStopWithContext(context.Background())) }()
 
 	_, err = prMissingNameKey.ReadColumnIndexWithContext(context.Background(), 0, 1)
-	require.ErrorContains(t, err, "decryption key required for column "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "decryption key required for column name")
 
 	_, err = prMissingNameKey.BloomFilterCheckWithContext(context.Background(), "name", 0, "alpha")
-	require.ErrorContains(t, err, "decryption key required for column "+common.ParGoRootExName+".name")
+	require.ErrorContains(t, err, "decryption key required for column name")
 }
 
 func TestEncryptedFooterColumnMetadataLayout(t *testing.T) {
@@ -659,7 +659,7 @@ func TestWithColumnEncryptedRejectsGoFieldName(t *testing.T) {
 		WithColumnEncrypted("Name", ColumnKey([]byte("abcdef0123456789"))),
 	)
 	require.Error(t, err)
-	require.ErrorContains(t, err, `WithColumnEncrypted: path "Name"`)
+	require.ErrorContains(t, err, `WithColumnEncrypted: path Name`)
 	require.ErrorContains(t, err, "does not match any schema column")
 }
 
@@ -697,7 +697,6 @@ func TestEncryptionPathHelpersWithoutGeneratedSchema(t *testing.T) {
 		pw := &ParquetWriter{}
 		require.Empty(t, pw.leafColumnFullInternalPaths())
 		require.Equal(t, "name", pw.fullInternalColumnPath([]string{"name"}))
-		require.Equal(t, "name", pw.fullExternalColumnPath([]string{"name"}))
 		require.Equal(t, []string{"name"}, pw.columnExternalPath([]string{"name"}))
 		_, ok := pw.lookupConfiguredColumn([]string{"name"})
 		require.False(t, ok)
@@ -713,13 +712,11 @@ func TestEncryptionPathHelpersWithoutGeneratedSchema(t *testing.T) {
 		}
 		valid := pw.leafColumnFullInternalPaths()
 		fullInternal := common.PathToStr([]string{common.ParGoRootInName, "Name"})
-		fullExternal := common.PathToStr([]string{common.ParGoRootExName, "name"})
 
 		require.Contains(t, valid, fullInternal)
 		require.Equal(t, fullInternal, pw.fullInternalColumnPath([]string{common.ParGoRootInName, "Name"}))
 		require.Equal(t, fullInternal, pw.fullInternalColumnPath([]string{"name"}))
 		require.Equal(t, fullInternal, pw.fullInternalColumnPath([]string{common.ParGoRootExName, "name"}))
-		require.Equal(t, fullExternal, pw.fullExternalColumnPath([]string{"name"}))
 		require.Equal(t, []string{"name"}, pw.columnExternalPath([]string{common.ParGoRootInName, "Name"}))
 
 		got, ok := pw.fullInternalOptionPath("name", valid)
@@ -732,7 +729,6 @@ func TestEncryptionPathHelpersWithoutGeneratedSchema(t *testing.T) {
 		_, ok = pw.fullInternalOptionPath("missing", valid)
 		require.False(t, ok)
 		require.Equal(t, "missing", pw.fullInternalColumnPath([]string{"missing"}))
-		require.Equal(t, common.PathToStr([]string{common.ParGoRootExName, "missing"}), pw.fullExternalColumnPath([]string{"missing"}))
 		require.Equal(t, []string{"missing"}, pw.columnExternalPath([]string{"missing"}))
 
 		pw.encryptionState = &encryptionState{

@@ -10,6 +10,7 @@ import (
 	"github.com/apache/thrift/lib/go/thrift"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -115,7 +116,7 @@ func internalSchemaNames(sh, fileSH *schema.SchemaHandler, caseInsensitive bool)
 		inNames := common.StrToPath(inPath)
 		for j, k := i, len(inNames)-1; j > 0 && k > 0; j, k = parents[j], k-1 {
 			if matched[j] && names[j] != inNames[k] {
-				return nil, nil, fmt.Errorf("column %s matches both %q and %q", strings.Join(exPaths[j], "."), names[j], inNames[k])
+				return nil, nil, fmt.Errorf("column %s matches both %q and %q", columnpath.Format(exPaths[j]), names[j], inNames[k])
 			}
 			names[j], matched[j] = inNames[k], true
 		}
@@ -134,7 +135,7 @@ func internalSchemaNames(sh, fileSH *schema.SchemaHandler, caseInsensitive bool)
 			names[i] = elements[i].Name
 		}
 		if used[sibling{parents[i], names[i]}] {
-			return nil, nil, fmt.Errorf("column %s would share internal name %q with a sibling", strings.Join(exPaths[i], "."), names[i])
+			return nil, nil, fmt.Errorf("column %s would share internal name %q with a sibling", columnpath.Format(exPaths[i]), names[i])
 		}
 		used[sibling{parents[i], names[i]}] = true
 		inPaths[i] = append(slices.Clone(inPaths[parents[i]]), names[i])

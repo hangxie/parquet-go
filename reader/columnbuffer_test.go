@@ -267,7 +267,7 @@ func TestNewColumnBuffer(t *testing.T) {
 			},
 			pathStr:       "test.field",
 			expectError:   true,
-			expectedError: "[NextRowGroup] Column not found: test.field",
+			expectedError: `[NextRowGroup] Column not found: "test.field"`,
 		},
 		{
 			name: "single_row_group_column_found",
@@ -988,5 +988,5 @@ func TestColumnChunksMatchStoredPathsWithoutFileSchema(t *testing.T) {
 	require.True(t, found)
 	pr.Footer.RowGroups[1].Columns[1].MetaData.PathInSchema = []string{"shoeWname"}
 	_, err = pr.BloomFilterCheckWithContext(ctx, "shoe_name", 1, "b")
-	require.EqualError(t, err, `column "shoe_name" not found in row group 1`)
+	require.EqualError(t, err, `column shoe_name not found in row group 1`)
 }

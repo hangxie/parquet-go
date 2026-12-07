@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/compress"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
@@ -16,7 +17,7 @@ func (pw *ParquetWriter) tableCompressionCodec(table *layout.Table) parquet.Comp
 	return pw.compressionType
 }
 
-func (pw *ParquetWriter) tableToPlainPages(table *layout.Table, compressionType parquet.CompressionCodec, compressor *compress.Compressor) ([]*layout.Page, error) {
+func (pw *ParquetWriter) tableToPlainPages(name string, table *layout.Table, compressionType parquet.CompressionCodec, compressor *compress.Compressor) ([]*layout.Page, error) {
 	pages, _, err := layout.TableToDataPagesWithOption(table, layout.PageWriteOption{
 		Context:         pw.context(),
 		PageSize:        int32(pw.pageSize),
@@ -26,7 +27,7 @@ func (pw *ParquetWriter) tableToPlainPages(table *layout.Table, compressionType 
 		Compressor:      compressor,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("build data pages: %w", err)
+		return nil, fmt.Errorf("build data pages for column [%s]: %w", columnpath.FromInternal(pw.SchemaHandler.InPathToExPath, name), err)
 	}
 	return pages, nil
 }
@@ -37,7 +38,7 @@ func (pw *ParquetWriter) convertTableToPages(name string, table *layout.Table) (
 	if usesDictionaryEncoding(table) {
 		return pw.tableToDictPages(name, table, compressionType, compressor)
 	}
-	return pw.tableToPlainPages(table, compressionType, compressor)
+	return pw.tableToPlainPages(name, table, compressionType, compressor)
 }
 
 func (pw *ParquetWriter) mergePageResults(pagesMapList []map[string][]*layout.Page) {

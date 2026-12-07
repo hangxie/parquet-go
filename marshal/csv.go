@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -26,10 +27,10 @@ func MarshalCSV(records []any, schemaHandler *schema.SchemaHandler) (*map[string
 
 		var err error
 		if table.MaxDefinitionLevel, err = schemaHandler.MaxDefinitionLevel(table.Path); err != nil {
-			return nil, fmt.Errorf("max definition level for %s: %w", pathStr, err)
+			return nil, fmt.Errorf("max definition level for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 		}
 		if table.MaxRepetitionLevel, err = schemaHandler.MaxRepetitionLevel(table.Path); err != nil {
-			return nil, fmt.Errorf("max repetition level for %s: %w", pathStr, err)
+			return nil, fmt.Errorf("max repetition level for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 		}
 
 		table.RepetitionType = parquet.FieldRepetitionType_OPTIONAL
@@ -47,7 +48,7 @@ func MarshalCSV(records []any, schemaHandler *schema.SchemaHandler) (*map[string
 			}
 			rec := row[i]
 			if lt := table.Schema.LogicalType; lt != nil && lt.UNKNOWN != nil && rec != nil {
-				return nil, fmt.Errorf("UNKNOWN column %s must have nil value, got non-nil", pathStr)
+				return nil, unknownColumnError(schemaHandler, pathStr)
 			}
 			// Byte-backed columns are carried as strings everywhere past this point.
 			if b, ok := rec.([]byte); ok && isByteBacked(table.Schema.GetType()) {

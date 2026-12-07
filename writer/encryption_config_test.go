@@ -165,7 +165,7 @@ func TestWithEncryptionValidatesKeys(t *testing.T) {
 			WithFooterKey([]byte("0123456789abcdef")),
 			WithColumnEncrypted("name", ColumnKey([]byte("short"))),
 		)
-		require.ErrorContains(t, err, `column "name" has invalid AES key size`)
+		require.ErrorContains(t, err, `column name has invalid AES key size`)
 	})
 
 	t.Run("invalid column key size from key retriever", func(t *testing.T) {
@@ -176,7 +176,7 @@ func TestWithEncryptionValidatesKeys(t *testing.T) {
 			WithColumnEncrypted("name", ColumnKeyByMetadata([]byte(testNameKeyID))),
 			WithKeyRetriever(func([]byte) ([]byte, error) { return []byte("short"), nil }),
 		)
-		require.ErrorContains(t, err, `column "name" resolved key has invalid AES size`)
+		require.ErrorContains(t, err, `column name resolved key has invalid AES size`)
 	})
 
 	t.Run("supply_aad_prefix without aad_prefix", func(t *testing.T) {
