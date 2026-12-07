@@ -35,3 +35,15 @@ func (pr *ParquetReader) setContext(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (pr *ParquetReader) setCursorContext(ctx context.Context) error {
+	if pr.resetRequired {
+		return ErrResetRequired
+	}
+	return pr.setContext(ctx)
+}
+
+func (pr *ParquetReader) requireReset(cause error) error {
+	pr.resetRequired = true
+	return fmt.Errorf("%w: %w", ErrResetRequired, cause)
+}

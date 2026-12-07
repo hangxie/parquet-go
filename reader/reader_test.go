@@ -1534,3 +1534,61 @@ func TestReaderProjectsPastDuplicateNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []any{projection{Bar: 3}}, rows)
 }
+
+func TestSchemaReplacementClearsResetRequirement(t *testing.T) {
+	pr := newCancellationReader(t)
+	ctx := t.Context()
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for _, cb := range pr.ColumnBuffers {
+		cb.PFile = cancelDuringRead{cb.PFile, cancel, true}
+	}
+	rows := make([]cancellationRow, 2)
+	require.ErrorIs(t, pr.ReadWithContext(readCtx, &rows), ErrResetRequired)
+	oldSchema := pr.SchemaHandler
+	oldColumn := pr.ColumnBuffers[oldSchema.ValueColumns[0]]
+	rejected := `{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT32"},{"Tag":"name=b, type=INT64"}]}`
+	require.ErrorContains(t, pr.SetSchemaHandlerFromJSON(rejected), "physical type INT64 in reader schema, INT32 in file")
+	require.Same(t, readCtx, pr.ctx)
+	require.Same(t, oldSchema, pr.SchemaHandler)
+	require.Same(t, oldColumn, pr.ColumnBuffers[oldSchema.ValueColumns[0]])
+	requireResetForCursorOperations(t, pr)
+	require.NoError(t, pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT32"}]}`))
+	values, _, _, err := pr.ReadColumnByIndexWithContext(ctx, 0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []any{int32(0), int32(1)}, values)
+}
+
+func TestSchemaReplacementAfterConstructorCancellation(t *testing.T) {
+	file := newCancellationReader(t).PFile
+	var contexts []context.Context
+	tracking := &contextTrackingReader{ParquetFileReader: file, contexts: &contexts}
+	openCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pr, err := NewParquetReaderWithContext(openCtx, tracking, new(cancellationRow), WithNP(1))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pr.ReadStopWithContext(t.Context())) }()
+	cancel()
+	type key struct{}
+	live := context.WithValue(t.Context(), key{}, "latest read")
+	rows := make([]cancellationRow, 1)
+	require.NoError(t, pr.ReadWithContext(live, &rows))
+	contexts = nil
+	require.NoError(t, pr.SetSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT32"}]}`))
+	require.NotEmpty(t, contexts)
+	for _, ctx := range contexts {
+		require.Equal(t, "latest read", ctx.Value(key{}))
+	}
+	values, _, _, err := pr.ReadColumnByIndexWithContext(live, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, []any{int32(0)}, values)
+}
+
+func TestJSONConstructorHonorsCancellationDuringSchemaOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	file := &cancelOnColumnOpen{newCancellationReader(t).PFile, 1, cancel}
+	_, err := NewParquetReaderWithContext(ctx, file, `{"Tag":"name=root","Fields":[{"Tag":"name=a, type=INT32"},{"Tag":"name=b, type=INT32"}]}`)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "clone file reader")
+}

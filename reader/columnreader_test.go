@@ -1,6 +1,7 @@
 package reader
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"testing"
@@ -764,6 +765,102 @@ func TestParquetReader_SkipRowsByPath_Comprehensive(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func requireResetForCursorOperations(t *testing.T, pr *ParquetReader) {
+	t.Helper()
+	ctx := t.Context()
+	rows := make([]cancellationRow, 1)
+	path := pr.SchemaHandler.ValueColumns[0]
+	_, _, _, pathErr := pr.ReadColumnByPathWithContext(ctx, path, 1)
+	_, _, _, indexErr := pr.ReadColumnByIndexWithContext(ctx, 0, 1)
+	for _, err := range []error{pr.ReadWithContext(ctx, &rows), pr.SkipRowsWithContext(ctx, 1), pathErr, indexErr, pr.SkipRowsByPathWithContext(ctx, path, 1), pr.SkipRowsByIndexWithContext(ctx, 0, 1)} {
+		require.ErrorIs(t, err, ErrResetRequired)
+		require.NotErrorIs(t, err, context.Canceled)
+	}
+}
+
+func TestCancelledMultiColumnSkipRequiresReset(t *testing.T) {
+	ctx := t.Context()
+	pr := newCancellationReader(t)
+	// Exercise the page-reading skip path on a file without an offset index.
+	for _, chunk := range pr.Footer.RowGroups[0].Columns {
+		chunk.OffsetIndexOffset = nil
+		chunk.OffsetIndexLength = nil
+	}
+	skipCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for _, cb := range pr.ColumnBuffers {
+		cb.PFile = cancelDuringRead{cb.PFile, cancel, false}
+	}
+	err := pr.SkipRowsWithContext(skipCtx, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrResetRequired)
+	// Only the first column consumed a row before dispatch stopped.
+	advanced := 0
+	for _, cb := range pr.ColumnBuffers {
+		if cb.DataTable != nil && len(cb.DataTable.Values) > 0 {
+			require.Equal(t, []any{int32(1), int32(2), int32(3)}, cb.DataTable.Values)
+			advanced++
+		}
+	}
+	require.Equal(t, 1, advanced)
+	require.ErrorIs(t, pr.ResetWithContext(skipCtx), context.Canceled)
+	requireResetForCursorOperations(t, pr)
+	require.NoError(t, pr.ResetWithContext(ctx))
+	rows := make([]cancellationRow, 2)
+	require.NoError(t, pr.ReadWithContext(ctx, &rows))
+	require.Equal(t, []cancellationRow{{0, 0, 0}, {1, 1, 1}}, rows)
+}
+
+func TestColumnFailureRequiresReset(t *testing.T) {
+	for _, operation := range []string{"read column", "skip column", "skip rows"} {
+		t.Run(operation, func(t *testing.T) {
+			pr := newCancellationReader(t)
+			for _, chunk := range pr.Footer.RowGroups[0].Columns {
+				chunk.OffsetIndexOffset = nil
+				chunk.OffsetIndexLength = nil
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			for _, cb := range pr.ColumnBuffers {
+				cb.PFile = cancelDuringRead{cb.PFile, cancel, true}
+			}
+			var err error
+			switch operation {
+			case "read column":
+				_, _, _, err = pr.ReadColumnByIndexWithContext(ctx, 0, 1)
+			case "skip column":
+				err = pr.SkipRowsByIndexWithContext(ctx, 0, 1)
+			case "skip rows":
+				err = pr.SkipRowsWithContext(ctx, 1)
+			}
+			require.ErrorIs(t, err, ErrResetRequired)
+			require.ErrorIs(t, err, context.Canceled)
+			requireResetForCursorOperations(t, pr)
+		})
+	}
+}
+
+func TestCancelledSkipBeforeDispatchCanRetry(t *testing.T) {
+	for _, opened := range []int{1, 3} {
+		t.Run(fmt.Sprintf("after_opening_%d_columns", opened), func(t *testing.T) {
+			ctx := t.Context()
+			pr := newCancellationReader(t)
+			skipCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			cr, err := NewParquetColumnReaderWithContext(ctx, &cancelOnColumnOpen{pr.PFile, opened, cancel}, WithNP(1))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, cr.ReadStopWithContext(ctx)) }()
+			err = cr.SkipRowsWithContext(skipCtx, 2)
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotErrorIs(t, err, ErrResetRequired)
+			require.NoError(t, cr.SkipRowsWithContext(ctx, 2))
+			rows := make([]cancellationRow, 1)
+			require.NoError(t, cr.ReadWithContext(ctx, &rows))
+			require.Equal(t, []cancellationRow{{2, 2, 2}}, rows)
 		})
 	}
 }

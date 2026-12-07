@@ -19,9 +19,9 @@ func (pr *ParquetReader) Read(dstInterface any) error {
 	return pr.ReadWithContext(pr.defaultContext(), dstInterface)
 }
 
-// ReadWithContext reads rows using ctx and preserves the logical row position if unmarshaling fails.
+// ReadWithContext reads rows using ctx and preserves the logical row position if unmarshaling fails. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadWithContext(ctx context.Context, dstInterface any) error {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
 	return pr.read(dstInterface, "")
@@ -34,9 +34,9 @@ func (pr *ParquetReader) ReadByNumber(maxReadNumber int) ([]any, error) {
 	return pr.ReadByNumberWithContext(pr.defaultContext(), maxReadNumber)
 }
 
-// ReadByNumberWithContext reads up to maxReadNumber objects using ctx.
+// ReadByNumberWithContext reads up to maxReadNumber objects using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadByNumberWithContext(ctx context.Context, maxReadNumber int) ([]any, error) {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return nil, err
 	}
 	if maxReadNumber < 0 {
@@ -75,11 +75,11 @@ func (pr *ParquetReader) ReadPartial(dstInterface any, prefixPath string) error 
 	return pr.ReadPartialWithContext(pr.defaultContext(), dstInterface, prefixPath)
 }
 
-// ReadPartialWithContext reads a subtree rooted at prefixPath, which must not lie below a repeated field, using ctx.
+// ReadPartialWithContext reads a subtree rooted at prefixPath, which must not lie below a repeated field, using ctx. See [ErrResetRequired] for cursor recovery.
 //
 // Deprecated: open the reader with a schema that lists only the columns you need and use ReadWithContext.
 func (pr *ParquetReader) ReadPartialWithContext(ctx context.Context, dstInterface any, prefixPath string) error {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
 	prefixPath, err := pr.resolvePartialPrefix(prefixPath)
@@ -101,11 +101,11 @@ func (pr *ParquetReader) ReadPartialByNumber(maxReadNumber int, prefixPath strin
 	return pr.ReadPartialByNumberWithContext(pr.defaultContext(), maxReadNumber, prefixPath)
 }
 
-// ReadPartialByNumberWithContext reads up to maxReadNumber partial objects using ctx.
+// ReadPartialByNumberWithContext reads up to maxReadNumber partial objects using ctx. See [ErrResetRequired] for cursor recovery.
 //
 // Deprecated: open the reader with a schema that lists only the columns you need and use ReadByNumberWithContext.
 func (pr *ParquetReader) ReadPartialByNumberWithContext(ctx context.Context, maxReadNumber int, prefixPath string) ([]any, error) {
-	if err := pr.setContext(ctx); err != nil {
+	if err := pr.setCursorContext(ctx); err != nil {
 		return nil, err
 	}
 	if maxReadNumber < 0 {
@@ -204,56 +204,22 @@ func (pr *ParquetReader) noColumnRowsLeft() int64 {
 }
 
 func (pr *ParquetReader) fetchColumnData(num int, prefixPath string, tmap map[string]*layout.Table) error {
-	var locker sync.Mutex
-	taskChan := make(chan string)
-	var wgCols sync.WaitGroup
-	var firstErr error
-	var errMu sync.Mutex
-
-	worker := func() {
-		defer wgCols.Done()
-		for pathStr := range taskChan {
-			cb := pr.ColumnBuffers[pathStr]
-			table, _, rerr := cb.ReadRows(int64(num))
-			if rerr != nil {
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = rerr
-				}
-				errMu.Unlock()
-				continue
-			}
-			locker.Lock()
-			if _, ok := tmap[pathStr]; ok {
-				tmap[pathStr].Merge(table)
-			} else {
-				tmap[pathStr] = layout.NewTableFromTable(table)
-				tmap[pathStr].Merge(table)
-			}
-			locker.Unlock()
+	var mu sync.Mutex
+	_, err := pr.visitColumns(prefixPath, func(path string) error {
+		table, _, err := pr.ColumnBuffers[path].ReadRows(int64(num))
+		if err == nil {
+			mu.Lock()
+			tmap[path] = table
+			mu.Unlock()
+		}
+		return err
+	})
+	if err != nil && !pr.resetRequired {
+		for path, batch := range tmap {
+			pr.ColumnBuffers[path].unreadRows(batch)
 		}
 	}
-
-	for i := int64(0); i < pr.np; i++ {
-		wgCols.Add(1)
-		go worker()
-	}
-	for key := range pr.ColumnBuffers {
-		if prefixPath == "" || common.IsChildPath(prefixPath, key) {
-			if err := pr.context().Err(); err != nil {
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = err
-				}
-				errMu.Unlock()
-				break
-			}
-			taskChan <- key
-		}
-	}
-	close(taskChan)
-	wgCols.Wait()
-	return firstErr
+	return err
 }
 
 func (pr *ParquetReader) unmarshalToResult(num int, tmap map[string]*layout.Table, dstInterface any, prefixPath string) error {
