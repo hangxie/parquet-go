@@ -594,7 +594,7 @@ func TestUnmarshal_ErrorHandling_TypeConversion(t *testing.T) {
 	}
 
 	tableMap := map[string]*layout.Table{
-		common.ParGoRootInName + ".Field": {
+		common.PathToStr([]string{common.ParGoRootInName, "Field"}): {
 			Path:             []string{common.ParGoRootInName, "Field"},
 			Values:           []interface{}{IncompatibleType{Something: "bad"}},
 			RepetitionLevels: []int32{0},
@@ -608,6 +608,8 @@ func TestUnmarshal_ErrorHandling_TypeConversion(t *testing.T) {
 	// We expect an error here, not a panic.
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot convert value of type")
+	require.ErrorContains(t, err, "process table field: process row 0 of field:")
+	require.NotContains(t, err.Error(), common.ParGoPathDelimiter)
 }
 
 func TestUnmarshal_ByteSlice(t *testing.T) {

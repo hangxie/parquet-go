@@ -10,6 +10,7 @@ import (
 	"github.com/apache/thrift/lib/go/thrift"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
@@ -219,7 +220,7 @@ func (pw *ParquetWriter) buildChunkMap() (map[string]*layout.Chunk, error) {
 			var err error
 			chunkMap[name], err = layout.PagesToChunk(pages)
 			if err != nil {
-				return nil, fmt.Errorf("convert pages to chunk for column %s: %w", name, err)
+				return nil, fmt.Errorf("convert pages to chunk for column %s: %w", columnpath.FromInternal(pw.SchemaHandler.InPathToExPath, name), err)
 			}
 		}
 		chunk := chunkMap[name]

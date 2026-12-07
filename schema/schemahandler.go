@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
@@ -166,7 +167,7 @@ func (sh *SchemaHandler) MaxDefinitionLevel(path []string) (int32, error) {
 	for i := 2; i <= ln; i++ {
 		rt, err := sh.GetRepetitionType(path[:i])
 		if err != nil {
-			return 0, fmt.Errorf("get repetition type for %v: %w", path[:i], err)
+			return 0, fmt.Errorf("get repetition type for %v: %w", columnpath.FromInternal(sh.InPathToExPath, common.PathToStr(path[:i])), err)
 		}
 		if rt != parquet.FieldRepetitionType_REQUIRED {
 			res++
@@ -182,7 +183,7 @@ func (sh *SchemaHandler) GetRepetitionLevelIndex(path []string, rl int32) (int32
 	for i := 2; i <= ln; i++ {
 		rt, err := sh.GetRepetitionType(path[:i])
 		if err != nil {
-			return 0, fmt.Errorf("get repetition type for %v: %w", path[:i], err)
+			return 0, fmt.Errorf("get repetition type for %v: %w", columnpath.FromInternal(sh.InPathToExPath, common.PathToStr(path[:i])), err)
 		}
 		if rt == parquet.FieldRepetitionType_REPEATED {
 			res++
@@ -192,7 +193,7 @@ func (sh *SchemaHandler) GetRepetitionLevelIndex(path []string, rl int32) (int32
 			return int32(i - 1), nil
 		}
 	}
-	return res, fmt.Errorf("rl = %d not found in path = %v", rl, path)
+	return res, fmt.Errorf("rl = %d not found in path = %v", rl, columnpath.FromInternal(sh.InPathToExPath, common.PathToStr(path)))
 }
 
 // MaxRepetitionLevel returns the max repetition level type of a column by it's schema path
@@ -202,7 +203,7 @@ func (sh *SchemaHandler) MaxRepetitionLevel(path []string) (int32, error) {
 	for i := 2; i <= ln; i++ {
 		rt, err := sh.GetRepetitionType(path[:i])
 		if err != nil {
-			return 0, fmt.Errorf("get repetition type for %v: %w", path[:i], err)
+			return 0, fmt.Errorf("get repetition type for %v: %w", columnpath.FromInternal(sh.InPathToExPath, common.PathToStr(path[:i])), err)
 		}
 		if rt == parquet.FieldRepetitionType_REPEATED {
 			res++
@@ -267,7 +268,7 @@ func (sh *SchemaHandler) ConvertToInPathStr(pathStr string) (string, error) {
 		return res, nil
 	}
 
-	return "", fmt.Errorf("path not found: %v", pathStr)
+	return "", fmt.Errorf("path not found: %s", columnpath.Format(common.StrToPath(pathStr)))
 }
 
 // GetRootInName returns the root element's internal name, or "" if there is none.

@@ -207,12 +207,13 @@ func (pr *ParquetReader) fetchColumnData(num int, prefixPath string, tmap map[st
 	var mu sync.Mutex
 	_, err := pr.visitColumns(prefixPath, func(path string) error {
 		table, _, err := pr.ColumnBuffers[path].ReadRows(int64(num))
-		if err == nil {
-			mu.Lock()
-			tmap[path] = table
-			mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("column %s: %w", columnDisplayName(pr.SchemaHandler, path), err)
 		}
-		return err
+		mu.Lock()
+		tmap[path] = table
+		mu.Unlock()
+		return nil
 	})
 	if err != nil && !pr.resetRequired {
 		for path, batch := range tmap {

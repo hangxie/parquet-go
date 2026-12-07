@@ -212,3 +212,32 @@ func TestMarshalIntegerRange(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleUnknown(t *testing.T) {
+	type customer struct {
+		ID *int32 `parquet:"name=id, type=INT32, logicaltype=UNKNOWN, repetitiontype=OPTIONAL"`
+	}
+	type record struct {
+		Client customer `parquet:"name=customer"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(record))
+	require.NoError(t, err)
+	tables, err := setupTableMap(sh, 1)
+	require.NoError(t, err)
+	node := &Node{Val: reflect.ValueOf(1), PathMap: sh.PathMap.Children["Client"].Children["ID"]}
+	table := tables[node.PathMap.Path]
+	_, _, err = HandleUnknown(node, table.Schema, tables, nil)
+	require.EqualError(t, err, "UNKNOWN column must have nil value, got non-nil")
+
+	_, _, err = HandleUnknown(node, table.Schema, nil, nil)
+	require.EqualError(t, err, "UNKNOWN column must have nil value, got non-nil")
+
+	_, err = Marshal([]any{record{Client: customer{ID: common.ToPtr(int32(1))}}}, sh)
+	require.EqualError(t, err, "process node customer.id: UNKNOWN column must have nil value, got non-nil")
+
+	node.Val = reflect.Value{}
+	_, handled, err := HandleUnknown(node, table.Schema, tables, nil)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, []any{nil}, table.Values)
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -149,7 +150,7 @@ func lookupSchemaElement(schemaHandler *schema.SchemaHandler, path string, conve
 		// the two have been mutated apart and no lookup on this handler can be trusted
 		if int(schemaIndex) < 0 || int(schemaIndex) >= len(schemaHandler.SchemaElements) {
 			return nil, fmt.Errorf("schema handler is inconsistent: path %q maps to element %d of %d",
-				strings.ReplaceAll(path, common.ParGoPathDelimiter, "."), schemaIndex, len(schemaHandler.SchemaElements))
+				columnpath.FromInternal(schemaHandler.InPathToExPath, path), schemaIndex, len(schemaHandler.SchemaElements))
 		}
 		element = schemaHandler.SchemaElements[schemaIndex]
 	}

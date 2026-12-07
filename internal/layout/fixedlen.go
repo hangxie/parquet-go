@@ -2,7 +2,6 @@ package layout
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
@@ -22,7 +21,7 @@ func fixedLenByteArrayWidth(schema *parquet.SchemaElement) (int, bool) {
 }
 
 // checkWidth rejects a value that is not as wide as its column.
-func checkWidth(schema *parquet.SchemaElement, path []string, width int, val any) error {
+func checkWidth(schema *parquet.SchemaElement, width int, val any) error {
 	// Values that carry no bytes are left to the encoder, which reports the type
 	// mismatch itself.
 	var ln int
@@ -37,11 +36,11 @@ func checkWidth(schema *parquet.SchemaElement, path []string, width int, val any
 	if ln == width {
 		return nil
 	}
-	return fmt.Errorf("column [%s]: %s value of length %d does not match column length %d", strings.Join(path, "."), schema.GetType(), ln, width)
+	return fmt.Errorf("%s value of length %d does not match column length %d", schema.GetType(), ln, width)
 }
 
 // checkFixedLenByteArrayWidth rejects one value that is not as wide as its column.
-func checkFixedLenByteArrayWidth(schema *parquet.SchemaElement, path []string, val any) error {
+func checkFixedLenByteArrayWidth(schema *parquet.SchemaElement, val any) error {
 	// Nothing downstream catches this: a wider value is truncated when the file is
 	// read back and a narrower one leaves the column chunk unreadable, in both cases
 	// without an error at write time.
@@ -49,17 +48,17 @@ func checkFixedLenByteArrayWidth(schema *parquet.SchemaElement, path []string, v
 	if !ok {
 		return nil
 	}
-	return checkWidth(schema, path, width, val)
+	return checkWidth(schema, width, val)
 }
 
 // checkFixedLenByteArrayWidths applies checkFixedLenByteArrayWidth to a page of values.
-func checkFixedLenByteArrayWidths(schema *parquet.SchemaElement, path []string, values []any) error {
+func checkFixedLenByteArrayWidths(schema *parquet.SchemaElement, values []any) error {
 	width, ok := fixedLenByteArrayWidth(schema)
 	if !ok {
 		return nil
 	}
 	for i := range values {
-		if err := checkWidth(schema, path, width, values[i]); err != nil {
+		if err := checkWidth(schema, width, values[i]); err != nil {
 			return err
 		}
 	}

@@ -37,7 +37,7 @@ func (pr *ParquetReader) ResetWithContext(ctx context.Context) error {
 			continue
 		}
 		if err := source.CloseWithContext(closeCtx, cb.PFile); err != nil {
-			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", pathStr, err))
+			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", columnDisplayName(pr.SchemaHandler, pathStr), err))
 			continue
 		}
 		cb.PFile = nil
@@ -49,7 +49,7 @@ func (pr *ParquetReader) ResetWithContext(ctx context.Context) error {
 	for pathStr := range pr.ColumnBuffers {
 		newCB, err := pr.newColumnBuffer(pathStr)
 		if err != nil {
-			return fmt.Errorf("%w: recreate column buffer for %s: %w", ErrResetRequired, pathStr, err)
+			return fmt.Errorf("%w: recreate column buffer for %s: %w", ErrResetRequired, columnDisplayName(pr.SchemaHandler, pathStr), err)
 		}
 		pr.ColumnBuffers[pathStr] = newCB
 	}
@@ -82,7 +82,7 @@ func closeColumnBuffers(ctx context.Context, buffers map[string]*ColumnBufferTyp
 			continue
 		}
 		if err := source.CloseWithContext(ctx, cb.PFile); err != nil {
-			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", pathStr, err))
+			errs = append(errs, fmt.Errorf("close column buffer for path %s: %w", columnDisplayName(cb.SchemaHandler, pathStr), err))
 		}
 	}
 	return errs

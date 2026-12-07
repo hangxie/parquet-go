@@ -78,7 +78,7 @@ func TestColumnKeyOption(t *testing.T) {
 		t.Parallel()
 		_, errs := applyOptionsForTest(WithColumnEncrypted("name", ColumnKey(nil)))
 		require.Len(t, errs, 1)
-		require.ErrorContains(t, errs[0], `WithColumnEncrypted "name"`)
+		require.ErrorContains(t, errs[0], `WithColumnEncrypted name`)
 		require.ErrorContains(t, errs[0], `ColumnKey: key must not be nil`)
 	})
 
@@ -86,7 +86,7 @@ func TestColumnKeyOption(t *testing.T) {
 		t.Parallel()
 		_, errs := applyOptionsForTest(WithColumnEncrypted("name", ColumnKey(key, kmd, kmd)))
 		require.Len(t, errs, 1)
-		require.ErrorContains(t, errs[0], `WithColumnEncrypted "name"`)
+		require.ErrorContains(t, errs[0], `WithColumnEncrypted name`)
 		require.ErrorContains(t, errs[0], "at most one keyMetadata argument accepted, got 2")
 	})
 }
@@ -109,7 +109,7 @@ func TestColumnKeyByMetadataOption(t *testing.T) {
 		t.Parallel()
 		_, errs := applyOptionsForTest(WithColumnEncrypted("name", ColumnKeyByMetadata(nil)))
 		require.Len(t, errs, 1)
-		require.ErrorContains(t, errs[0], `WithColumnEncrypted "name"`)
+		require.ErrorContains(t, errs[0], `WithColumnEncrypted name`)
 		require.ErrorContains(t, errs[0], "ColumnKeyByMetadata: keyMetadata must be non-empty")
 	})
 
@@ -128,7 +128,7 @@ func TestWithColumnEncryptedMultipleSubOptions(t *testing.T) {
 		WithColumnEncrypted("name", ColumnFooterKey(), ColumnKey([]byte("0123456789abcdef"))),
 	)
 	require.Len(t, errs, 1)
-	require.ErrorContains(t, errs[0], `WithColumnEncrypted "name"`)
+	require.ErrorContains(t, errs[0], `WithColumnEncrypted name`)
 	require.ErrorContains(t, errs[0], "at most one sub-option allowed, got 2")
 }
 
@@ -215,7 +215,7 @@ func TestNewEncryptionStateRejectsEmptyColumnRetrieverResult(t *testing.T) {
 	}
 	_, err := newEncryptionState(cfg)
 	require.Error(t, err)
-	require.ErrorContains(t, err, `column "name" resolved to empty key`)
+	require.ErrorContains(t, err, `column name resolved to empty key`)
 }
 
 func TestNewEncryptionStatePropagatesColumnRetrieverError(t *testing.T) {
@@ -231,7 +231,7 @@ func TestNewEncryptionStatePropagatesColumnRetrieverError(t *testing.T) {
 	}
 	_, err := newEncryptionState(cfg)
 	require.ErrorIs(t, err, want)
-	require.ErrorContains(t, err, `retrieve column key "name"`)
+	require.ErrorContains(t, err, `retrieve column key name`)
 }
 
 func TestNewEncryptionStateRejectsByMetadataWithoutRetriever(t *testing.T) {
@@ -246,7 +246,7 @@ func TestNewEncryptionStateRejectsByMetadataWithoutRetriever(t *testing.T) {
 	}
 	_, err := newEncryptionState(cfg)
 	require.Error(t, err)
-	require.ErrorContains(t, err, `column "name" has KeyMetadata but no KeyRetriever`)
+	require.ErrorContains(t, err, `column name has KeyMetadata but no KeyRetriever`)
 }
 
 func TestNewEncryptionStateAcceptsColumnRetrieverSuccess(t *testing.T) {
@@ -317,7 +317,7 @@ func TestOptionErrorsSurfaceFromNewParquetWriter(t *testing.T) {
 		WithColumnEncrypted("name", ColumnKey(nil)),
 	)
 	require.Error(t, err)
-	require.ErrorContains(t, err, `WithColumnEncrypted "name"`)
+	require.ErrorContains(t, err, `WithColumnEncrypted name`)
 	require.ErrorContains(t, err, "key must not be nil")
 }
 
@@ -328,11 +328,11 @@ func TestOptionErrorsRenderOnOneLine(t *testing.T) {
 		new(encryptedWriterRecord),
 		WithFooterKey([]byte("0123456789abcdef")),
 		WithColumnEncrypted("name", ColumnKey(nil)),
-		WithColumnEncrypted("score", ColumnKey(nil)),
+		WithColumnEncrypted("a\nb", ColumnKey(nil)),
 	)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "\n")
 	require.Contains(t, err.Error(), "; ")
-	require.ErrorContains(t, err, `WithColumnEncrypted "name"`)
-	require.ErrorContains(t, err, `WithColumnEncrypted "score"`)
+	require.ErrorContains(t, err, `WithColumnEncrypted name`)
+	require.ErrorContains(t, err, `WithColumnEncrypted "a\nb"`)
 }

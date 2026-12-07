@@ -68,7 +68,7 @@ func TestSchemaHandler_ValidateUniqueNames(t *testing.T) {
 					N nested `parquet:"name=n"`
 				}))
 			},
-			errMsg: `duplicate column name "x" under parquet_go_root.n`,
+			errMsg: `duplicate column name "x" under n`,
 		},
 		"struct-same-leaf-under-different-parents": {
 			build: func() (*SchemaHandler, error) {

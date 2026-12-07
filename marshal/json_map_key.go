@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
+	"github.com/hangxie/parquet-go/v3/schema"
 )
 
 // mapKeyTracker rejects distinct property names that write the same Parquet key,
@@ -39,7 +41,7 @@ type writtenKey struct {
 type mapKeyWriter func(j int, key reflect.Value, stack []*Node) ([]*Node, error)
 
 // writeMapKeys writes keys in turn and rejects two that write the same key; it may reorder keys.
-func (d *jsonRowDecoder) writeMapKeys(keys []reflect.Value, keyPath string, res map[string]*layout.Table, stack []*Node, writeKey mapKeyWriter) ([]*Node, error) {
+func (d *jsonRowDecoder) writeMapKeys(keys []reflect.Value, keyPath string, sh *schema.SchemaHandler, res map[string]*layout.Table, stack []*Node, writeKey mapKeyWriter) ([]*Node, error) {
 	if len(keys) == 1 {
 		return writeKey(0, keys[0], stack)
 	}
@@ -58,7 +60,7 @@ func (d *jsonRowDecoder) writeMapKeys(keys []reflect.Value, keyPath string, res 
 			err = tracker.add(key.String())
 		}
 		if err != nil {
-			return nil, fmt.Errorf("at %s: %w", keyPath, err)
+			return nil, fmt.Errorf("at %s: %w", columnpath.FromInternal(sh.InPathToExPath, keyPath), err)
 		}
 	}
 	if sorted {

@@ -2,8 +2,9 @@ package schema
 
 import (
 	"fmt"
-	"strings"
 
+	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
@@ -32,10 +33,12 @@ func (sh *SchemaHandler) ValidateUniqueNames() error {
 			parent := stack[len(stack)-1]
 			parent.remaining--
 			if parent.exNames[exName] || parent.inNames[inName] {
-				return fmt.Errorf("duplicate column name %q under %s", exName, parent.path)
+				return fmt.Errorf("duplicate column name %q under %s", exName, columnpath.Format(common.StrToPath(parent.path)))
 			}
 			parent.exNames[exName], parent.inNames[inName] = true, true
-			path = strings.Join([]string{parent.path, exName}, ".")
+			if len(stack) > 1 {
+				path = parent.path + common.ParGoPathDelimiter + exName
+			}
 		}
 		if n := se.GetNumChildren(); n > 0 {
 			stack = append(stack, &group{remaining: n, path: path, exNames: map[string]bool{}, inNames: map[string]bool{}})

@@ -568,11 +568,11 @@ func TestUnmarshalRepeatedVariant(t *testing.T) {
 		row  any
 		path string
 	}{
-		{"repeated group", repeatedGroup{items}, "parquet_go_root.l.v"},
-		{"list of groups", listGroup{items}, "parquet_go_root.l.list.element.v"},
-		{"repeated variant", repeated{values}, "parquet_go_root.v"},
-		{"list of variants", list{values}, "parquet_go_root.l.list.element"},
-		{"map of variants", mapping{map[string]any{"one": "a", "two": "b"}}, "parquet_go_root.m.key_value.value"},
+		{"repeated group", repeatedGroup{items}, "l.v"},
+		{"list of groups", listGroup{items}, "l.list.element.v"},
+		{"repeated variant", repeated{values}, "v"},
+		{"list of variants", list{values}, "l.list.element"},
+		{"map of variants", mapping{map[string]any{"one": "a", "two": "b"}}, "m.key_value.value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rowType := reflect.TypeOf(tc.row)
@@ -626,7 +626,7 @@ func TestUnmarshalAbsentVariantMissingField(t *testing.T) {
 
 	var missing []struct{}
 	err = Unmarshal(tables, 0, 1, &missing, sh, "")
-	require.ErrorContains(t, err, "set variant at "+common.PathToStr([]string{common.ParGoRootInName, "V"})+" row 0")
+	require.ErrorContains(t, err, "set variant at v row 0")
 	require.ErrorContains(t, err, `field "V" not found`)
 }
 

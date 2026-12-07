@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -72,17 +73,17 @@ func processNode(node *Node, res map[string]*layout.Table, schemaHandler *schema
 			// valid group containers — fall through to marshaler dispatch
 		case reflect.Slice:
 			if isByteSlice(node) { // a byte slice is a scalar, never a group
-				return nil, fmt.Errorf("expected a group for %s, got []byte", node.PathMap.Path)
+				return nil, fmt.Errorf("expected a group for %s, got []byte", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path))
 			}
 		default:
-			return nil, fmt.Errorf("expected a group for %s, got %s", node.PathMap.Path, node.Val.Kind())
+			return nil, fmt.Errorf("expected a group for %s, got %s", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), node.Val.Kind())
 		}
 	}
 
 	// []byte should be treated as primitive BYTE_ARRAY, not as a LIST
 	if isByteSlice(node) {
 		if err := marshalPrimitiveValue(node, res, schemaHandler); err != nil {
-			return nil, fmt.Errorf("marshal byte slice for %s: %w", node.PathMap.Path, err)
+			return nil, fmt.Errorf("marshal byte slice for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 		}
 		return stack, nil
 	}
@@ -90,7 +91,7 @@ func processNode(node *Node, res map[string]*layout.Table, schemaHandler *schema
 	m := selectMarshaler(node, schemaHandler)
 	if m == nil {
 		if err := marshalPrimitiveValue(node, res, schemaHandler); err != nil {
-			return nil, fmt.Errorf("marshal primitive for %s: %w", node.PathMap.Path, err)
+			return nil, fmt.Errorf("marshal primitive for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 		}
 		return stack, nil
 	}
@@ -98,7 +99,7 @@ func processNode(node *Node, res map[string]*layout.Table, schemaHandler *schema
 	oldLen := len(stack)
 	var err error
 	if stack, err = m.Marshal(node, nodeBuf, stack); err != nil {
-		return nil, fmt.Errorf("marshal %s: %w", node.PathMap.Path, err)
+		return nil, fmt.Errorf("marshal %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 	}
 	if len(stack) == oldLen {
 		appendNilToChildren(node, res, schemaHandler)
@@ -143,7 +144,7 @@ func Marshal(srcInterface []any, schemaHandler *schema.SchemaHandler) (tb *map[s
 			}
 
 			if stack, err = processNode(node, res, schemaHandler, nodeBuf, stack); err != nil {
-				return nil, fmt.Errorf("process node %s: %w", node.PathMap.Path, err)
+				return nil, fmt.Errorf("process node %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 			}
 		}
 	}
@@ -161,10 +162,10 @@ func setupTableMap(schemaHandler *schema.SchemaHandler, numElements int) (map[st
 			table.Path = common.StrToPath(pathStr)
 			var err error
 			if table.MaxDefinitionLevel, err = schemaHandler.MaxDefinitionLevel(table.Path); err != nil {
-				return nil, fmt.Errorf("max definition level for %v: %w", table.Path, err)
+				return nil, fmt.Errorf("max definition level for %v: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 			}
 			if table.MaxRepetitionLevel, err = schemaHandler.MaxRepetitionLevel(table.Path); err != nil {
-				return nil, fmt.Errorf("max repetition level for %v: %w", table.Path, err)
+				return nil, fmt.Errorf("max repetition level for %v: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 			}
 			table.RepetitionType = schema.GetRepetitionType()
 			table.Schema = schemaHandler.SchemaElements[schemaHandler.MapIndex[pathStr]]

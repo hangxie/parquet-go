@@ -66,7 +66,7 @@ func (pr *ParquetReader) SkipRowsWithContext(ctx context.Context, num int64) err
 		if _, ok := pr.ColumnBuffers[pathStr]; !ok {
 			cb, err := pr.newColumnBuffer(pathStr)
 			if err != nil {
-				return fmt.Errorf("create column buffer for %s: %w", pathStr, err)
+				return fmt.Errorf("create column buffer for %s: %w", columnDisplayName(pr.SchemaHandler, pathStr), err)
 			}
 			pr.ColumnBuffers[pathStr] = cb
 		}
@@ -74,7 +74,7 @@ func (pr *ParquetReader) SkipRowsWithContext(ctx context.Context, num int64) err
 
 	started, err := pr.visitColumns("", func(path string) error {
 		if _, err := pr.ColumnBuffers[path].SkipRows(num); err != nil {
-			return fmt.Errorf("skip rows for column %s: %w", path, err)
+			return fmt.Errorf("skip rows for column %s: %w", columnDisplayName(pr.SchemaHandler, path), err)
 		}
 		return nil
 	})
@@ -127,7 +127,6 @@ func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr 
 	if err := pr.setCursorContext(ctx); err != nil {
 		return err
 	}
-	errPathNotFound := fmt.Errorf("path %v not found", pathStr)
 
 	if pr.SchemaHandler == nil {
 		return fmt.Errorf("SchemaHandler is nil")
@@ -142,7 +141,7 @@ func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr 
 	}
 
 	if _, ok := pr.SchemaHandler.MapIndex[pathStr]; !ok {
-		return errPathNotFound
+		return fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
 	}
 
 	if pr.ColumnBuffers == nil {
@@ -152,15 +151,15 @@ func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr 
 	if _, ok := pr.ColumnBuffers[pathStr]; !ok {
 		cb, err := pr.newColumnBuffer(pathStr)
 		if err != nil {
-			return fmt.Errorf("init column buffer for %v: %w", pathStr, err)
+			return fmt.Errorf("init column buffer for %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), err)
 		}
 		pr.ColumnBuffers[pathStr] = cb
 	}
 
 	if cb, ok := pr.ColumnBuffers[pathStr]; !ok {
-		return errPathNotFound
+		return fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
 	} else if _, err := cb.SkipRows(int64(num)); err != nil {
-		return pr.requireReset(fmt.Errorf("skip rows by path %v: %w", pathStr, err))
+		return pr.requireReset(fmt.Errorf("skip rows by path %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), err))
 	}
 
 	return nil
@@ -187,7 +186,7 @@ func (pr *ParquetReader) SkipRowsByIndexWithContext(ctx context.Context, index, 
 	}
 	pathStr := pr.SchemaHandler.ValueColumns[index]
 	if err := pr.SkipRowsByPathWithContext(ctx, pathStr, num); err != nil {
-		return fmt.Errorf("skip rows by path %s: %w", pathStr, err)
+		return fmt.Errorf("skip rows by path %s: %w", columnDisplayName(pr.SchemaHandler, pathStr), err)
 	}
 	return nil
 }
@@ -206,24 +205,23 @@ func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathSt
 	if err := pr.setCursorContext(ctx); err != nil {
 		return nil, nil, nil, err
 	}
-	errPathNotFound := fmt.Errorf("path %v not found", pathStr)
 
 	pathStr, err = pr.SchemaHandler.ConvertToInPathStr(pathStr)
 	if num <= 0 || len(pathStr) <= 0 || err != nil {
 		if err != nil {
-			return []any{}, []int32{}, []int32{}, fmt.Errorf("convert path %v: %w", pathStr, err)
+			return []any{}, []int32{}, []int32{}, fmt.Errorf("convert path: %w", err)
 		}
 		return []any{}, []int32{}, []int32{}, nil
 	}
 
 	if _, ok := pr.SchemaHandler.MapIndex[pathStr]; !ok {
-		return []any{}, []int32{}, []int32{}, errPathNotFound
+		return []any{}, []int32{}, []int32{}, fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
 	}
 
 	if _, ok := pr.ColumnBuffers[pathStr]; !ok {
 		cb, err := pr.newColumnBuffer(pathStr)
 		if err != nil {
-			return []any{}, []int32{}, []int32{}, fmt.Errorf("init column buffer for %s: %w", pathStr, err)
+			return []any{}, []int32{}, []int32{}, fmt.Errorf("init column buffer for %s: %w", columnDisplayName(pr.SchemaHandler, pathStr), err)
 		}
 		pr.ColumnBuffers[pathStr] = cb
 	}
@@ -231,11 +229,11 @@ func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathSt
 	if cb, ok := pr.ColumnBuffers[pathStr]; ok {
 		table, _, rerr := cb.ReadRows(int64(num))
 		if rerr != nil {
-			return []any{}, []int32{}, []int32{}, pr.requireReset(fmt.Errorf("read rows %v: %w", pathStr, rerr))
+			return []any{}, []int32{}, []int32{}, pr.requireReset(fmt.Errorf("read rows %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), rerr))
 		}
 		return table.Values, table.RepetitionLevels, table.DefinitionLevels, nil
 	}
-	return []any{}, []int32{}, []int32{}, errPathNotFound
+	return []any{}, []int32{}, []int32{}, fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
 }
 
 // ReadColumnByIndex reads column by index. The index of first column is 0.

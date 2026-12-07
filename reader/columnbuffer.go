@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 
 	"github.com/apache/thrift/lib/go/thrift"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -257,10 +257,8 @@ func (cbt *ColumnBufferType) readMetaData() *parquet.ColumnMetaData {
 }
 
 func columnDisplayName(sh *schema.SchemaHandler, path string) string {
-	if sh != nil {
-		if external, ok := sh.InPathToExPath[path]; ok {
-			return strings.Join(common.StrToPath(external)[1:], ".")
-		}
+	if sh == nil {
+		return columnpath.Format(common.StrToPath(path))
 	}
-	return strings.ReplaceAll(path, common.ParGoPathDelimiter, ".")
+	return columnpath.FromInternal(sh.InPathToExPath, path)
 }

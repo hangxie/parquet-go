@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 )
 
 // ColumnEncryptionOption selects how a column is encrypted by
@@ -110,11 +113,11 @@ func WithColumnEncrypted(path string, opts ...ColumnEncryptionOption) WriterOpti
 		case 1:
 			spec = opts[0].columnEncryption()
 		default:
-			pw.recordOptionError(fmt.Errorf("WithColumnEncrypted %q: at most one sub-option allowed, got %d", path, len(opts)))
+			pw.recordOptionError(fmt.Errorf("WithColumnEncrypted %s: at most one sub-option allowed, got %d", columnpath.Format(common.StrToPath(path)), len(opts)))
 			return
 		}
 		if spec.err != nil {
-			pw.recordOptionError(fmt.Errorf("WithColumnEncrypted %q: %w", path, spec.err))
+			pw.recordOptionError(fmt.Errorf("WithColumnEncrypted %s: %w", columnpath.Format(common.StrToPath(path)), spec.err))
 			return
 		}
 

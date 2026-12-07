@@ -6,11 +6,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/apache/thrift/lib/go/thrift"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/encoding"
 	"github.com/hangxie/parquet-go/v3/internal/encryption"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
@@ -93,7 +93,7 @@ func newEncryptionState(config EncryptionConfig) (*encryptionState, error) {
 func resolveColumnEntry(path string, entry EncryptionColumnKey, retriever KeyRetriever) (EncryptionColumnKey, error) {
 	// Render the path for messages with "." between components, matching the
 	// sibling validators (validateColumnKeyPaths / validateEncryptionColumnKeys).
-	displayPath := strings.ReplaceAll(path, common.ParGoPathDelimiter, ".")
+	displayPath := columnpath.Format(common.StrToPath(path))
 	switch {
 	case len(entry.Key) == 0 && len(entry.KeyMetadata) == 0:
 		// Footer-key sentinel.
@@ -102,17 +102,17 @@ func resolveColumnEntry(path string, entry EncryptionColumnKey, retriever KeyRet
 	case len(entry.Key) == 0:
 		// Retrieve via KeyRetriever.
 		if retriever == nil {
-			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %q has KeyMetadata but no KeyRetriever is configured", displayPath)
+			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %s has KeyMetadata but no KeyRetriever is configured", displayPath)
 		}
 		resolvedKey, err := retriever(entry.KeyMetadata)
 		if err != nil {
-			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: retrieve column key %q: %w", displayPath, err)
+			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: retrieve column key %s: %w", displayPath, err)
 		}
 		if len(resolvedKey) == 0 {
-			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %q resolved to empty key; KeyRetriever must return a valid AES key", displayPath)
+			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %s resolved to empty key; KeyRetriever must return a valid AES key", displayPath)
 		}
 		if !isValidAESKey(resolvedKey) {
-			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %q resolved key has invalid AES size %d", displayPath, len(resolvedKey))
+			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %s resolved key has invalid AES size %d", displayPath, len(resolvedKey))
 		}
 		return EncryptionColumnKey{
 			Key:         append([]byte(nil), resolvedKey...),
@@ -122,7 +122,7 @@ func resolveColumnEntry(path string, entry EncryptionColumnKey, retriever KeyRet
 	default:
 		// Literal column key (with or without stored metadata).
 		if !isValidAESKey(entry.Key) {
-			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %q has invalid AES key size %d", displayPath, len(entry.Key))
+			return EncryptionColumnKey{}, fmt.Errorf("WithColumnEncrypted: column %s has invalid AES key size %d", displayPath, len(entry.Key))
 		}
 		return EncryptionColumnKey{
 			Key:         append([]byte(nil), entry.Key...),
@@ -307,8 +307,8 @@ func (pw *ParquetWriter) validateEncryptionOrdinals() error {
 	// Buffered pages are all data pages. buildDictionaryChunk adds the dictionary page later.
 	for path := range pw.encryptionState.columnKeys {
 		if last := len(pw.pagesMapBuf[path]) - 1; last > math.MaxInt16 {
-			name := strings.ReplaceAll(pw.SchemaHandler.InPathToExPath[path], common.ParGoPathDelimiter, ".")
-			return fmt.Errorf("column %q data page ordinal %d exceeds encryption limit %d", name, last, math.MaxInt16)
+			name := columnpath.FromInternal(pw.SchemaHandler.InPathToExPath, path)
+			return fmt.Errorf("column %s data page ordinal %d exceeds encryption limit %d", name, last, math.MaxInt16)
 		}
 	}
 	return nil

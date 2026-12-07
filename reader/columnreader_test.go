@@ -390,7 +390,7 @@ func TestParquetReader_ReadColumnByPath_Comprehensive(t *testing.T) {
 			},
 			pathStr:       "test.field",
 			num:           5,
-			expectedError: "path test.field not found",
+			expectedError: `path "test.field" not found`,
 		},
 	}
 
@@ -749,7 +749,7 @@ func TestParquetReader_SkipRowsByPath_Comprehensive(t *testing.T) {
 			},
 			pathStr:       "test.field",
 			num:           5,
-			expectedError: "path test.field not found",
+			expectedError: `path "test.field" not found`,
 		},
 	}
 

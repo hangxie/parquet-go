@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -121,10 +122,10 @@ func buildTableContext(path []string, sh *schema.SchemaHandler) (tableContext, e
 		tc.schemaIndexs[i] = int(sh.MapIndex[curPathStr])
 		var err error
 		if tc.repetitionLevels[i], err = sh.MaxRepetitionLevel(path[:i+1]); err != nil {
-			return tc, fmt.Errorf("max repetition level for %s: %w", curPathStr, err)
+			return tc, fmt.Errorf("max repetition level for %s: %w", columnpath.FromInternal(sh.InPathToExPath, curPathStr), err)
 		}
 		if tc.definitionLevels[i], err = sh.MaxDefinitionLevel(path[:i+1]); err != nil {
-			return tc, fmt.Errorf("max definition level for %s: %w", curPathStr, err)
+			return tc, fmt.Errorf("max definition level for %s: %w", columnpath.FromInternal(sh.InPathToExPath, curPathStr), err)
 		}
 	}
 	if n := len(path); n > 0 {
@@ -136,7 +137,7 @@ func buildTableContext(path []string, sh *schema.SchemaHandler) (tableContext, e
 func (s *unmarshalState) processTable(root reflect.Value, prefixIndex int, table *layout.Table, bgn, end int) error {
 	tc, err := buildTableContext(table.Path, s.schemaHandler)
 	if err != nil {
-		return fmt.Errorf("build table context for %s: %w", table.Path, err)
+		return fmt.Errorf("build table context for %s: %w", columnpath.FromInternal(s.schemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 	}
 
 	for _, rc := range s.sliceRecords {
@@ -173,7 +174,7 @@ func (s *unmarshalState) processTable(root reflect.Value, prefixIndex int, table
 			dst = rows.Values[rows.Index]
 		}
 		if err := s.processValue(dst, prefixIndex, &tc, rl, dl, table.Values[i]); err != nil {
-			return fmt.Errorf("process row %d of %v: %w", i, table.Path, err)
+			return fmt.Errorf("process row %d of %v: %w", i, columnpath.FromInternal(s.schemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 		}
 	}
 	return nil
@@ -225,7 +226,7 @@ func Unmarshal(tableMap *map[string]*layout.Table, bgn, end int, dstInterface an
 			continue
 		}
 		if err := state.processTable(root, prefixIndex, table, tableBgn[name], tableEnd[name]); err != nil {
-			return fmt.Errorf("process table %s: %w", name, err)
+			return fmt.Errorf("process table %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, name), err)
 		}
 	}
 

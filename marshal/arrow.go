@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -26,10 +27,10 @@ func MarshalArrow(records []any, schemaHandler *schema.SchemaHandler) (*map[stri
 
 		var err error
 		if table.MaxDefinitionLevel, err = schemaHandler.MaxDefinitionLevel(table.Path); err != nil {
-			return nil, fmt.Errorf("max definition level for %s: %w", pathStr, err)
+			return nil, fmt.Errorf("max definition level for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 		}
 		if table.MaxRepetitionLevel, err = schemaHandler.MaxRepetitionLevel(table.Path); err != nil {
-			return nil, fmt.Errorf("max repetition level for %s: %w", pathStr, err)
+			return nil, fmt.Errorf("max repetition level for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, pathStr), err)
 		}
 
 		table.Schema = schemaHandler.SchemaElements[schemaHandler.MapIndex[pathStr]]
@@ -43,7 +44,7 @@ func MarshalArrow(records []any, schemaHandler *schema.SchemaHandler) (*map[stri
 		for j := range records {
 			rec := records[j].([]any)[i]
 			if lt := table.Schema.LogicalType; lt != nil && lt.UNKNOWN != nil && rec != nil {
-				return nil, fmt.Errorf("UNKNOWN column %s must have nil value, got non-nil", pathStr)
+				return nil, unknownColumnError(schemaHandler, pathStr)
 			}
 			table.Values = append(table.Values, rec)
 

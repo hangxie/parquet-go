@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"reflect"
@@ -1167,7 +1168,16 @@ func TestRead_FixedLenByteArrayDeltaByteArrayWidthMismatch(t *testing.T) {
 			pr, err = NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(patched), nil)
 			require.NoError(t, err)
 			_, err = pr.ReadByNumberWithContext(ctx, int(pr.GetNumRows()))
-			require.ErrorContains(t, err, "column [schema.f]")
+			require.ErrorContains(t, err, "column f:")
+			require.NotContains(t, err.Error(), "column [f]")
+			require.ErrorContains(t, err, "byte array of length 4 does not match column length 3")
+
+			pr, err = NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(patched), nil)
+			require.NoError(t, err)
+			path := common.PathToStr([]string{pr.SchemaHandler.GetRootExName(), "f"})
+			_, _, _, err = pr.ReadColumnByPathWithContext(ctx, path, pr.GetNumRows())
+			require.ErrorContains(t, err, "read rows f:")
+			require.NotContains(t, err.Error(), "column [f]")
 			require.ErrorContains(t, err, "byte array of length 4 does not match column length 3")
 		})
 	}
@@ -2187,6 +2197,43 @@ func TestReadNumericConversions(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.destination, rows.Elem().Index(0).Field(0).Interface())
+		})
+	}
+}
+
+func TestReadNamesTruncatedColumn(t *testing.T) {
+	type field struct {
+		ID int32 `parquet:"name=id, type=INT32"`
+	}
+	type customer struct {
+		Literal int32 `parquet:"name=field.id, type=INT32"`
+		Nested  field `parquet:"name=field"`
+	}
+	type row struct {
+		Customer customer `parquet:"name=customer"`
+	}
+
+	ctx := t.Context()
+	f := buffer.NewBufferWriter()
+	pw, err := writer.NewParquetWriterWithContext(ctx, f, new(row))
+	require.NoError(t, err)
+	require.NoError(t, pw.WriteWithContext(ctx, row{}))
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+
+	for column, name := range []string{`customer."field.id"`, "customer.field.id"} {
+		t.Run(name, func(t *testing.T) {
+			// The chunk declares a second value after its only page.
+			data := rewriteFooter(t, f.Bytes(), func(footer *parquet.FileMetaData) {
+				footer.RowGroups[0].Columns[column].MetaData.NumValues++
+			})
+			pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(data), new(row))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+			rows := make([]row, 1)
+			err = pr.ReadWithContext(ctx, &rows)
+			require.ErrorIs(t, err, io.EOF)
+			require.ErrorIs(t, err, ErrResetRequired)
+			require.ErrorContains(t, err, "column "+name+": read rows: read page: truncated column chunk")
 		})
 	}
 }

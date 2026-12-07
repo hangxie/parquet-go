@@ -228,7 +228,8 @@ func TestMarshalJSONInvalidMapKeyField(t *testing.T) {
 	sch, err := schema.NewSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=entries, type=MAP","Fields":[{"Tag":"name=key","Fields":[{"Tag":"name=x, type=INT64"}]},{"Tag":"name=value, type=INT32"}]}]}`)
 	require.NoError(t, err)
 	_, single := MarshalJSON([]any{`{"entries":{"{\"x\":true}":2}}`}, sch)
-	require.ErrorContains(t, single, "convert JSON value for "+common.PathToStr([]string{"Root", "Entries", "Key_value", "Key", "X"}))
+	require.ErrorContains(t, single, "marshal JSON primitive for entries.key_value.key.x")
+	require.Equal(t, 1, strings.Count(single.Error(), "entries.key_value.key"))
 	_, err = MarshalJSON([]any{`{"entries":{"{\"x\":1}":1,"{\"x\":true}":2}}`}, sch)
 	require.EqualError(t, err, single.Error())
 
@@ -236,7 +237,8 @@ func TestMarshalJSONInvalidMapKeyField(t *testing.T) {
 	sch, err = schema.NewSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=entries, type=MAP","Fields":[{"Tag":"name=key","Fields":[{"Tag":"name=m, type=MAP","Fields":[{"Tag":"name=key","Fields":[{"Tag":"name=x, type=INT64"}]},{"Tag":"name=value, type=INT64"}]}]},{"Tag":"name=value, type=INT32"}]}]}`)
 	require.NoError(t, err)
 	_, err = MarshalJSON([]any{fmt.Sprintf(`{"entries":{%q:1}}`, `{"m":{"{\"x\":1}":1,"{\"x\":true}":2}}`)}, sch)
-	require.ErrorContains(t, err, "convert JSON value for "+common.PathToStr([]string{"Root", "Entries", "Key_value", "Key", "M", "Key_value", "Key", "X"}))
+	require.ErrorContains(t, err, "marshal JSON primitive for entries.key_value.key.m.key_value.key.x")
+	require.Equal(t, 1, strings.Count(err.Error(), "entries.key_value.key"))
 }
 
 func TestMarshalJSONMapKeysStayPaired(t *testing.T) {

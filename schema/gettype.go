@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/types"
 )
@@ -318,13 +319,13 @@ func (sh *SchemaHandler) GetTypes() []reflect.Type {
 func (sh *SchemaHandler) GetType(prefixPath string) (reflect.Type, error) {
 	prefixPath, err := sh.ConvertToInPathStr(prefixPath)
 	if err != nil {
-		return nil, fmt.Errorf("convert path %s: %w", prefixPath, err)
+		return nil, fmt.Errorf("convert path: %w", err)
 	}
 
 	ts := sh.GetTypes()
 	idx, ok := sh.MapIndex[prefixPath]
 	if !ok {
-		return nil, fmt.Errorf("GetType: path not found: %v", prefixPath)
+		return nil, fmt.Errorf("GetType: path not found: %v", columnpath.FromInternal(sh.InPathToExPath, prefixPath))
 	}
 	// Use cached children map (built by GetTypes or buildChildrenMap)
 	children := sh.childrenMap
@@ -340,15 +341,15 @@ func (sh *SchemaHandler) GetType(prefixPath string) (reflect.Type, error) {
 			path := sh.IndexMap[cur]
 			if elem.LogicalType != nil && elem.LogicalType.UNKNOWN != nil {
 				if elem.Type == nil || *elem.Type != parquet.Type_INT32 {
-					return nil, fmt.Errorf("UNKNOWN column at %s must have INT32 physical type", path)
+					return nil, fmt.Errorf("UNKNOWN column at %s must have INT32 physical type", columnpath.FromInternal(sh.InPathToExPath, path))
 				}
 				if elem.RepetitionType == nil || *elem.RepetitionType != parquet.FieldRepetitionType_OPTIONAL {
-					return nil, fmt.Errorf("UNKNOWN column at %s must have OPTIONAL repetition type", path)
+					return nil, fmt.Errorf("UNKNOWN column at %s must have OPTIONAL repetition type", columnpath.FromInternal(sh.InPathToExPath, path))
 				}
 			}
 			t := ts[cur]
 			if t == nil || t.Kind() == reflect.Interface {
-				return nil, fmt.Errorf("corrupt or unsupported schema at %s: unknown physical type", path)
+				return nil, fmt.Errorf("corrupt or unsupported schema at %s: unknown physical type", columnpath.FromInternal(sh.InPathToExPath, path))
 			}
 			continue
 		}
@@ -356,7 +357,7 @@ func (sh *SchemaHandler) GetType(prefixPath string) (reflect.Type, error) {
 	}
 
 	if ts[idx] == nil {
-		return nil, fmt.Errorf("corrupt schema at %s: empty field name", prefixPath)
+		return nil, fmt.Errorf("corrupt schema at %s: empty field name", columnpath.FromInternal(sh.InPathToExPath, prefixPath))
 	}
 	return ts[idx], nil
 }

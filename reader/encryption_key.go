@@ -3,10 +3,9 @@ package reader
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
-	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
@@ -113,7 +112,7 @@ func (pr *ParquetReader) resolveColumnKey(chunk *parquet.ColumnChunk) ([]byte, e
 	if key, ok := pr.lookupColumnKey(pathInSchema); ok {
 		return key, nil
 	}
-	displayPath := strings.ReplaceAll(pr.fullExternalColumnPath(pathInSchema), common.ParGoPathDelimiter, ".")
+	displayPath := columnpath.Format(pathInSchema)
 	if pr.keyRetriever != nil {
 		key, err := pr.retrieveKeyFromMetadata(columnKeyMeta.GetKeyMetadata())
 		if err != nil {

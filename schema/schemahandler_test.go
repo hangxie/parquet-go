@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -592,7 +593,7 @@ func TestSchemaHandler_ConvertToInPathStr(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "unknown path reports original input",
+			name:    "unknown path displays its components",
 			input:   common.PathToStr([]string{root, "nonexistent"}),
 			wantErr: true,
 		},
@@ -603,7 +604,7 @@ func TestSchemaHandler_ConvertToInPathStr(t *testing.T) {
 			got, err := sh.ConvertToInPathStr(tt.input)
 			if tt.wantErr {
 				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.input)
+				require.ErrorContains(t, err, strings.ReplaceAll(tt.input, common.ParGoPathDelimiter, "."))
 				return
 			}
 			require.NoError(t, err)

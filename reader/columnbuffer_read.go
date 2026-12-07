@@ -47,7 +47,7 @@ func (cbt *ColumnBufferType) appendNullChunk() error {
 	}
 	index, exists := cbt.SchemaHandler.MapIndex[cbt.PathStr]
 	if !exists || index < 0 || int(index) >= len(cbt.SchemaHandler.SchemaElements) {
-		return fmt.Errorf("read page: no schema element for column %q", cbt.PathStr)
+		return fmt.Errorf("read page: no schema element for column %s", columnDisplayName(cbt.SchemaHandler, cbt.PathStr))
 	}
 
 	// An empty chunk stands in for the current row group's top-level rows, all null.

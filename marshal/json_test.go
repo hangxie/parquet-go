@@ -847,7 +847,9 @@ func TestMarshalJSONUnknown(t *testing.T) {
 	schemaString := `{
 		"Tag": "name=parquet_go_root",
 		"Fields": [
-			{"Tag": "name=null_col, type=INT32, logicaltype=UNKNOWN, repetitiontype=OPTIONAL", "Type": "int32"}
+			{"Tag": "name=customer", "Fields": [
+				{"Tag": "name=id, type=INT32, logicaltype=UNKNOWN, repetitiontype=OPTIONAL", "Type": "int32"}
+			]}
 		]
 	}`
 
@@ -855,15 +857,13 @@ func TestMarshalJSONUnknown(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("null_value_accepted", func(t *testing.T) {
-		_, err := MarshalJSON([]any{`{"null_col": null}`}, sch)
+		_, err := MarshalJSON([]any{`{"customer":{"id":null}}`}, sch)
 		require.NoError(t, err)
 	})
 
 	t.Run("non_null_value_rejected", func(t *testing.T) {
-		_, err := MarshalJSON([]any{`{"null_col": 42}`}, sch)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "UNKNOWN column")
-		require.Contains(t, err.Error(), "nil value")
+		_, err := MarshalJSON([]any{`{"customer":{"id":42}}`}, sch)
+		require.EqualError(t, err, "process JSON node row 0: column customer.id: UNKNOWN column must have nil value, got non-nil")
 	})
 }
 
@@ -1138,7 +1138,7 @@ func TestMarshalJSON_ShapeMustMatchColumn(t *testing.T) {
 					return
 				}
 				require.Error(t, err)
-				require.Contains(t, err.Error(), "Col")
+				require.Regexp(t, `(column col |for col:)`, err.Error())
 			})
 		}
 	}
@@ -1244,7 +1244,7 @@ func TestMarshalJSONInvalidStructMapKey(t *testing.T) {
 	sch, err := schema.NewSchemaHandlerFromJSON(`{"Tag":"name=root","Fields":[{"Tag":"name=entries, type=MAP","Fields":[{"Tag":"name=key","Fields":[{"Tag":"name=x, type=INT64"}]},{"Tag":"name=value, type=INT64"}]}]}`)
 	require.NoError(t, err)
 	_, err = MarshalJSON([]any{`{"entries":{"[]":1}}`}, sch)
-	require.ErrorContains(t, err, "decode struct MAP key at "+common.PathToStr([]string{"Root", "Entries", "Key_value", "Key"}))
+	require.ErrorContains(t, err, "at entries.key_value.key: decode struct MAP key")
 }
 
 func TestMarshalJSONFieldCollision(t *testing.T) {
@@ -1254,8 +1254,8 @@ func TestMarshalJSONFieldCollision(t *testing.T) {
 	]}`)
 	require.NoError(t, err)
 	for _, tc := range []struct{ name, row, want string }{
-		{"case", `{"p":{"aB":1,"AB":2}}`, `properties "AB" and "aB" both map to field root.p.aB`},
-		{"punctuation and null", `{"p":{"a-b":null,"a45b":1}}`, `properties "a-b" and "a45b" both map to field root.p.a-b`},
+		{"case", `{"p":{"aB":1,"AB":2}}`, `properties "AB" and "aB" both map to field p.aB`},
+		{"punctuation and null", `{"p":{"a-b":null,"a45b":1}}`, `properties "a-b" and "a45b" both map to field p.a-b`},
 		{"struct map key", `{"entries":{"{\"x\":1,\"X\":2}":3}}`, `properties "X" and "x"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

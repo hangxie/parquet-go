@@ -88,14 +88,13 @@ func TestCheckFixedLenByteArrayWidth(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			err := checkFixedLenByteArrayWidth(tc.schema, []string{"root", "flba_col"}, tc.val)
+			err := checkFixedLenByteArrayWidth(tc.schema, tc.val)
 			if tc.errMsg == "" {
 				require.NoError(t, err)
 				return
 			}
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tc.errMsg)
-			require.Contains(t, err.Error(), "column [root.flba_col]")
 		})
 	}
 }
@@ -129,7 +128,7 @@ func TestCheckFixedLenByteArrayWidths(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			err := checkFixedLenByteArrayWidths(tc.schema, []string{"root", "flba_col"}, tc.values)
+			err := checkFixedLenByteArrayWidths(tc.schema, tc.values)
 			if tc.errMsg == "" {
 				require.NoError(t, err)
 				return
@@ -193,7 +192,6 @@ func TestEncodingValues_Int96Width(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.errMsg)
-			require.ErrorContains(t, err, "column [root.ts]")
 		})
 	}
 }
@@ -204,11 +202,10 @@ func BenchmarkCheckFixedLenByteArrayWidths(b *testing.B) {
 		for i := range values {
 			values[i] = fmt.Sprintf("%016d", i)
 		}
-		path := []string{"root", "flba_col"}
 		schema := flbaSchema(16)
 		b.Run(fmt.Sprintf("values-%d", count), func(b *testing.B) {
 			for b.Loop() {
-				if err := checkFixedLenByteArrayWidths(schema, path, values); err != nil {
+				if err := checkFixedLenByteArrayWidths(schema, values); err != nil {
 					b.Fatal(err)
 				}
 			}

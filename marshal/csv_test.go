@@ -27,9 +27,7 @@ func TestMarshalCSVUnknown(t *testing.T) {
 
 	t.Run("non_nil_value_rejected", func(t *testing.T) {
 		_, err := MarshalCSV([]any{[]any{int32(42)}}, sch)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "UNKNOWN column")
-		require.Contains(t, err.Error(), "nil value")
+		require.EqualError(t, err, "UNKNOWN column null_col must have nil value, got non-nil")
 	})
 }
 

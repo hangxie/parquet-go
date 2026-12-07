@@ -3,9 +3,9 @@ package marshal
 import (
 	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/types"
 )
 
@@ -22,8 +22,7 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 		}
 		last := len(path) - 1
 		if ctx.repetitionLevels[last] > 0 {
-			external := reconstructor.SchemaHandler.InPathToExPath[variantPath]
-			return fmt.Errorf("cannot reconstruct repeated VARIANT at %s", strings.Join(common.StrToPath(external), "."))
+			return fmt.Errorf("cannot reconstruct repeated VARIANT at %s", columnpath.FromInternal(reconstructor.SchemaHandler.InPathToExPath, variantPath))
 		}
 		expandRootForVariants(root, len(rowLevels), sliceRecords)
 		prefixIndex := common.PathStrIndex(prefixPath)
@@ -32,7 +31,7 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 			if dl < ctx.definitionLevels[last] {
 				handled, err := leaveVariantAbsent(root, path, ctx.definitionLevels, dl, prefixIndex, rowIdx, sliceRecords)
 				if err != nil {
-					return fmt.Errorf("set variant at %s row %d: %w", variantPath, rowIdx, err)
+					return fmt.Errorf("set variant at %s row %d: %w", columnpath.FromInternal(reconstructor.SchemaHandler.InPathToExPath, variantPath), rowIdx, err)
 				}
 				if handled {
 					continue
@@ -40,10 +39,10 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 			}
 			variant, err := reconstructor.Reconstruct(rowIdx, tableBgn, tableEnd)
 			if err != nil {
-				return fmt.Errorf("reconstruct variant at %s row %d: %w", variantPath, rowIdx, err)
+				return fmt.Errorf("reconstruct variant at %s row %d: %w", columnpath.FromInternal(reconstructor.SchemaHandler.InPathToExPath, variantPath), rowIdx, err)
 			}
 			if err := setVariantValue(root, path, prefixIndex, variant, rowIdx, sliceRecords); err != nil {
-				return fmt.Errorf("set variant at %s row %d: %w", variantPath, rowIdx, err)
+				return fmt.Errorf("set variant at %s row %d: %w", columnpath.FromInternal(reconstructor.SchemaHandler.InPathToExPath, variantPath), rowIdx, err)
 			}
 		}
 	}
@@ -59,7 +58,7 @@ func leaveVariantAbsent(root reflect.Value, path []string, pathLevels []int32, d
 	}
 	target, err := navigateToVariantTarget(root, path[:i+1], prefixIndex, types.Variant{}, rowIdx, sliceRecords)
 	if err != nil {
-		return false, fmt.Errorf("navigate variant target %v: %w", path[:i+1], err)
+		return false, fmt.Errorf("navigate variant target: %w", err)
 	}
 	if i < len(path)-1 || isVariantPointer(target) || target.Kind() == reflect.Interface {
 		target.SetZero()
@@ -224,7 +223,7 @@ func navigateToVariantTarget(root reflect.Value, path []string, prefixIndex int,
 func setVariantValue(root reflect.Value, path []string, prefixIndex int, variant types.Variant, rowIdx int, sliceRecords map[any]*SliceRecord) error {
 	po, err := navigateToVariantTarget(root, path, prefixIndex, variant, rowIdx, sliceRecords)
 	if err != nil {
-		return fmt.Errorf("navigate variant target %v: %w", path, err)
+		return fmt.Errorf("navigate variant target: %w", err)
 	}
 
 	return assignVariantToTarget(po, variant)

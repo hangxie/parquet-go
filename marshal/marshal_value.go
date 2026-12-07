@@ -1,10 +1,12 @@
 package marshal
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 
 	"github.com/hangxie/parquet-go/v3/common"
+	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -22,7 +24,7 @@ func marshalPrimitiveValue(node *Node, res map[string]*layout.Table, schemaHandl
 	}
 	val, err := types.InterfaceToParquetTypeWithLogical(v, se.Type, se.ConvertedType, se.LogicalType)
 	if err != nil {
-		return fmt.Errorf("convert value for %s: %w", node.PathMap.Path, err)
+		return fmt.Errorf("convert value for %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 	}
 	table.Values = append(table.Values, val)
 	table.DefinitionLevels = append(table.DefinitionLevels, node.DL)
@@ -77,6 +79,10 @@ func isByteSlice(node *Node) bool {
 	return node.Val.IsValid() && node.Val.Type().Kind() == reflect.Slice && node.Val.Type().Elem().Kind() == reflect.Uint8
 }
 
+func unknownColumnError(sh *schema.SchemaHandler, path string) error {
+	return fmt.Errorf("UNKNOWN column %s must have nil value, got non-nil", columnpath.FromInternal(sh.InPathToExPath, path))
+}
+
 // HandleUnknown enforces that UNKNOWN logical type columns always receive nil values.
 func HandleUnknown(node *Node, se *parquet.SchemaElement, res map[string]*layout.Table, stack []*Node) ([]*Node, bool, error) {
 	if se.LogicalType == nil || se.LogicalType.UNKNOWN == nil {
@@ -90,7 +96,7 @@ func HandleUnknown(node *Node, se *parquet.SchemaElement, res map[string]*layout
 		}
 	}
 	if !isNil {
-		return nil, false, fmt.Errorf("UNKNOWN column %s must have nil value, got non-nil", node.PathMap.Path)
+		return nil, false, errors.New("UNKNOWN column must have nil value, got non-nil")
 	}
 	table := res[node.PathMap.Path]
 	table.Values = append(table.Values, nil)
@@ -148,7 +154,7 @@ func HandleVariant(
 	// If the variant group is present, its definition level should be at its max
 	childDL, err := schemaHandler.MaxDefinitionLevel(common.StrToPath(node.PathMap.Path))
 	if err != nil {
-		return nil, true, fmt.Errorf("max definition level for variant %s: %w", node.PathMap.Path, err)
+		return nil, true, fmt.Errorf("max definition level for variant %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 	}
 
 	// Both children already hold the encoded bytes. Routing them back through the value
@@ -156,7 +162,7 @@ func HandleVariant(
 	appendChild := func(path string, value []byte) error {
 		table := res[path]
 		if table == nil {
-			return fmt.Errorf("VARIANT child %s has no table", path)
+			return fmt.Errorf("VARIANT child %s has no table", columnpath.FromInternal(schemaHandler.InPathToExPath, path))
 		}
 		table.Values = append(table.Values, string(value))
 		table.DefinitionLevels = append(table.DefinitionLevels, childDL)
