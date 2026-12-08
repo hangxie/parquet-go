@@ -37,6 +37,8 @@ Supported sources:
 
 `gcs.NewGcsFileReader` and `gcs.NewGcsFileWriter` create their own storage client with `storage.NewClient(ctx)` and share it across handles returned by `Open`, `Clone`, or `Create`. Handles may close in any order. The last handle closes the client. That client authenticates with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). To authenticate differently, for example anonymously for a public bucket, build the client yourself and pass it to `gcs.NewGcsFileReaderWithClient` or `gcs.NewGcsFileWriterWithClient`; a client supplied this way is left open for the caller to close.
 
+Serialize method calls on each GCS reader or writer handle. In particular, wait for `Open`, `Clone`, or `Create` to return before closing the handle on which it was called. Once a call returns, separate handles can be used and closed concurrently.
+
 The `projectID` argument is only recorded on the source; object access is authorized against the bucket and does not depend on it. A reader `generation` of `-1` reads the latest generation of the object.
 
 A written object appears only when the writer's `Close` commits the upload, so upload errors such as a missing bucket surface at `Close`, and canceling the writer's context before `Close` leaves no object behind. See [example/gcs](../example/gcs) for a round trip.
