@@ -128,6 +128,18 @@ func TestDecodeObjectValue_LargeObjTruncatedNumElements(t *testing.T) {
 	}
 }
 
+// TestDecodeContainer_CountPastInt32 pins that a large container's num_elements above 2^31-1 is rejected, not wrapped negative on 32-bit builds.
+func TestDecodeContainer_CountPastInt32(t *testing.T) {
+	meta := &variantMetadata{dictionary: []string{"x"}}
+	for name, header := range map[string]byte{"object": 0x42, "array": 0x13} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte{header, 0xf0, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00}
+			_, err := decodeVariantValue(data, meta)
+			require.ErrorContains(t, err, "num_elements 4294967280 exceeds")
+		})
+	}
+}
+
 // TestDecodeObjectValue_TruncatedFieldIDs covers the field-ID bounds check.
 // Non-large object (valueHeader=0), num_elements=1 but only 2 bytes total.
 func TestDecodeObjectValue_TruncatedFieldIDs(t *testing.T) {

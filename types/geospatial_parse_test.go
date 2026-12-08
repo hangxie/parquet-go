@@ -96,6 +96,13 @@ func TestParseLineString_ErrorHandling(t *testing.T) {
 			expectOK: false,
 		},
 		{
+			name:     "point_count_whose_byte_size_overflows_int32",
+			buffer:   append([]byte{0, 0, 0, 0x10}, make([]byte, 16)...), // 2^28 points need 2^32 bytes
+			be:       false,
+			off:      0,
+			expectOK: false,
+		},
+		{
 			name:     "valid_empty_linestring",
 			buffer:   []byte{0, 0, 0, 0}, // 0 points
 			be:       false,
@@ -145,6 +152,13 @@ func TestParsePolygon_ErrorHandling(t *testing.T) {
 		{
 			name:     "insufficient_buffer_for_coordinates_in_ring",
 			buffer:   append([]byte{1, 0, 0, 0, 3, 0, 0, 0}, make([]byte, 10)...), // 1 ring, 3 points but only 10 bytes
+			be:       false,
+			off:      0,
+			expectOK: false,
+		},
+		{
+			name:     "ring_point_count_whose_byte_size_overflows_int32",
+			buffer:   append([]byte{1, 0, 0, 0, 0, 0, 0, 0x10}, make([]byte, 16)...), // 1 ring of 2^28 points
 			be:       false,
 			off:      0,
 			expectOK: false,

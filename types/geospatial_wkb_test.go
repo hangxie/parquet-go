@@ -14,9 +14,10 @@ import (
 )
 
 func TestCappedCap(t *testing.T) {
-	require.Equal(t, 0, cappedCap(5, -1)) // negative remaining is clamped to 0
-	require.Equal(t, 3, cappedCap(5, 3))  // count exceeds remaining -> remaining
-	require.Equal(t, 5, cappedCap(5, 10)) // count fits -> count
+	require.Equal(t, 0, cappedCap(5, -1))             // negative remaining is clamped to 0
+	require.Equal(t, 3, cappedCap(5, 3))              // count exceeds remaining -> remaining
+	require.Equal(t, 5, cappedCap(5, 10))             // count fits -> count
+	require.Equal(t, 3, cappedCap(math.MaxUint32, 3)) // a count past int32 stays positive on 32-bit builds
 }
 
 func buildWKBGeometryCollection(geoms [][]byte) []byte {

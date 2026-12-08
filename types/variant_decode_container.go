@@ -12,7 +12,12 @@ func readContainerElementCount(data []byte, pos int, isLarge bool, kind string) 
 		if pos+4 > len(data) {
 			return 0, 0, fmt.Errorf("not enough data for large %s num_elements", kind)
 		}
-		return int(binary.LittleEndian.Uint32(data[pos:])), pos + 4, nil
+		// Each element takes at least one byte, so the bound also keeps the count positive as a 32-bit int.
+		n := binary.LittleEndian.Uint32(data[pos:])
+		if uint64(n) > uint64(len(data)-pos-4) {
+			return 0, 0, fmt.Errorf("large %s num_elements %d exceeds the %d bytes that follow", kind, n, len(data)-pos-4)
+		}
+		return int(n), pos + 4, nil
 	}
 	if pos >= len(data) {
 		return 0, 0, fmt.Errorf("not enough data for %s num_elements", kind)
@@ -52,7 +57,7 @@ func (d variantDecoder) decodeObjectSized(data []byte, offset int, valueHeader u
 	}
 
 	// Read field IDs
-	if pos+numElements*fieldIDSize > len(data) {
+	if numElements > (len(data)-pos)/fieldIDSize {
 		return 0, nil, fmt.Errorf("not enough data for object field IDs")
 	}
 	fieldIDs := make([]int, numElements)
@@ -62,7 +67,7 @@ func (d variantDecoder) decodeObjectSized(data []byte, offset int, valueHeader u
 	}
 
 	// Read field offsets (numElements + 1)
-	if pos+(numElements+1)*fieldOffsetSize > len(data) {
+	if numElements+1 > (len(data)-pos)/fieldOffsetSize {
 		return 0, nil, fmt.Errorf("not enough data for object field offsets")
 	}
 	fieldOffsets := make([]int, numElements+1)
@@ -169,7 +174,7 @@ func (d variantDecoder) decodeArrayValue(data []byte, offset int, valueHeader ui
 	}
 
 	// Read element offsets (numElements + 1)
-	if pos+(numElements+1)*elementOffsetSize > len(data) {
+	if numElements+1 > (len(data)-pos)/elementOffsetSize {
 		return 0, nil, fmt.Errorf("not enough data for array element offsets")
 	}
 	elementOffsets := make([]int, numElements+1)
