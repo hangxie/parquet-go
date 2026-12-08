@@ -84,16 +84,33 @@ jobs:
             false
           fi
 
+  # The only build where int, uint and uintptr are narrower than 64 bits.
+  test-386:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go.sum
+      - name: Installing Dependencies
+        run: make deps
+      - name: Running 32-bit tests
+        run: make test-386
+
   build-complete:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    needs: [check-go-version, lint, build]
+    needs: [check-go-version, lint, build, test-386]
     if: always()
     steps:
       - name: Check job results
         run: |
-          if [ "${{ needs.check-go-version.result }}" != "success" ] || [ "${{ needs.lint.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ]; then
+          if [ "${{ needs.check-go-version.result }}" != "success" ] || [ "${{ needs.lint.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ] || [ "${{ needs.test-386.result }}" != "success" ]; then
             echo "::error::One or more jobs failed"
             exit 1
           fi
