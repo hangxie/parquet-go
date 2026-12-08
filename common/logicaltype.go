@@ -49,6 +49,7 @@ func convertedTypeFromLogicalType(lt *parquet.LogicalType) *parquet.ConvertedTyp
 		ct = parquet.ConvertedType_DECIMAL
 	case lt.DATE != nil:
 		ct = parquet.ConvertedType_DATE
+	// The spec requires these legacy annotations on local times and timestamps too, despite their UTC meaning.
 	case lt.TIME != nil:
 		if lt.TIME.Unit == nil {
 			return nil
@@ -94,6 +95,11 @@ func convertedTypeFromLogicalType(lt *parquet.LogicalType) *parquet.ConvertedTyp
 	return &ct
 }
 
+// legacyTimeIsUTC reports whether a legacy converted time or timestamp is UTC-adjusted, as the spec defines them unless the tag says otherwise.
+func legacyTimeIsUTC(info *Tag) bool {
+	return !info.isAdjustedToUTCSet || info.isAdjustedToUTC
+}
+
 func newLogicalTypeFromConvertedType(schemaElement *parquet.SchemaElement, info *Tag) *parquet.LogicalType {
 	if schemaElement.ConvertedType == nil {
 		return nil
@@ -116,11 +122,11 @@ func newLogicalTypeFromConvertedType(schemaElement *parquet.SchemaElement, info 
 		logicalType.DATE = parquet.NewDateType()
 	case parquet.ConvertedType_TIME_MICROS, parquet.ConvertedType_TIME_MILLIS:
 		logicalType.TIME = parquet.NewTimeType()
-		logicalType.TIME.IsAdjustedToUTC = info.isAdjustedToUTC
+		logicalType.TIME.IsAdjustedToUTC = legacyTimeIsUTC(info)
 		logicalType.TIME.Unit, _ = newTimeUnitFromString(schemaElement.ConvertedType.String()[5:])
 	case parquet.ConvertedType_TIMESTAMP_MICROS, parquet.ConvertedType_TIMESTAMP_MILLIS:
 		logicalType.TIMESTAMP = parquet.NewTimestampType()
-		logicalType.TIMESTAMP.IsAdjustedToUTC = info.isAdjustedToUTC
+		logicalType.TIMESTAMP.IsAdjustedToUTC = legacyTimeIsUTC(info)
 		logicalType.TIMESTAMP.Unit, _ = newTimeUnitFromString(schemaElement.ConvertedType.String()[10:])
 	case parquet.ConvertedType_BSON:
 		logicalType.BSON = parquet.NewBsonType()

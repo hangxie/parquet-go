@@ -70,9 +70,14 @@ func TestNewLogicalTypeFromConvertedType(t *testing.T) {
 			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: true}},
 			&parquet.LogicalType{TIME: &parquet.TimeType{IsAdjustedToUTC: true, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}},
 		},
-		"time-micros": {
+		"time-micros-defaults-to-utc": {
 			parquet.SchemaElement{Type: ToPtr(parquet.Type_INT64), ConvertedType: ToPtr(parquet.ConvertedType_TIME_MICROS)},
-			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: false}},
+			Tag{fieldAttr: fieldAttr{Type: "INT64"}},
+			&parquet.LogicalType{TIME: &parquet.TimeType{IsAdjustedToUTC: true, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}},
+		},
+		"time-micros-explicitly-local": {
+			parquet.SchemaElement{Type: ToPtr(parquet.Type_INT64), ConvertedType: ToPtr(parquet.ConvertedType_TIME_MICROS)},
+			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: false, isAdjustedToUTCSet: true}},
 			&parquet.LogicalType{TIME: &parquet.TimeType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}},
 		},
 		"timestamp-millis": {
@@ -80,9 +85,14 @@ func TestNewLogicalTypeFromConvertedType(t *testing.T) {
 			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: true}},
 			&parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: true, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}},
 		},
-		"timestamp-micros": {
+		"timestamp-micros-defaults-to-utc": {
 			parquet.SchemaElement{Type: ToPtr(parquet.Type_INT64), ConvertedType: ToPtr(parquet.ConvertedType_TIMESTAMP_MICROS)},
-			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: false}},
+			Tag{fieldAttr: fieldAttr{Type: "INT64"}},
+			&parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: true, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}},
+		},
+		"timestamp-micros-explicitly-local": {
+			parquet.SchemaElement{Type: ToPtr(parquet.Type_INT64), ConvertedType: ToPtr(parquet.ConvertedType_TIMESTAMP_MICROS)},
+			Tag{fieldAttr: fieldAttr{Type: "INT64", isAdjustedToUTC: false, isAdjustedToUTCSet: true}},
 			&parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}},
 		},
 		"bson": {
@@ -191,6 +201,14 @@ func TestConvertedTypeFromLogicalType(t *testing.T) {
 		"timestamp-nil-unit": {
 			&parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: true}},
 			nil,
+		},
+		"timestamp-millis-local": {
+			&parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}},
+			ToPtr(parquet.ConvertedType_TIMESTAMP_MILLIS), // the spec requires the legacy annotation on local timestamps too
+		},
+		"time-micros-local": {
+			&parquet.LogicalType{TIME: &parquet.TimeType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}},
+			ToPtr(parquet.ConvertedType_TIME_MICROS), // the spec requires the legacy annotation on local times too
 		},
 		"int8": {
 			&parquet.LogicalType{INTEGER: &parquet.IntType{BitWidth: 8, IsSigned: true}},
