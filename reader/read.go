@@ -19,7 +19,7 @@ func (pr *ParquetReader) Read(dstInterface any) error {
 	return pr.ReadWithContext(pr.defaultContext(), dstInterface)
 }
 
-// ReadWithContext reads rows using ctx and preserves the logical row position if unmarshaling fails. See [ErrResetRequired] for cursor recovery.
+// ReadWithContext reads rows using ctx; a batch that fails to unmarshal is still consumed and dst is left unchanged. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadWithContext(ctx context.Context, dstInterface any) error {
 	if err := pr.setRowCursorContext(ctx); err != nil {
 		return err
@@ -178,13 +178,8 @@ func (pr *ParquetReader) read(dstInterface any, prefixPath string) error {
 	if err := pr.fetchColumnData(num, prefixPath, tmap); err != nil {
 		return fmt.Errorf("fetch column data: %w", err)
 	}
-	if err := pr.unmarshalToResult(num, tmap, dstInterface, prefixPath); err != nil {
-		for path, batch := range tmap {
-			pr.ColumnBuffers[path].unreadRows(batch)
-		}
-		return err
-	}
-	return nil
+	// Every column fetched the batch, so consuming it on an unmarshal error keeps them aligned, as in v3.13.2.
+	return pr.unmarshalToResult(num, tmap, dstInterface, prefixPath)
 }
 
 // readNoColumnRows fills dst with empty rows, since a schema without columns

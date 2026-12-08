@@ -815,7 +815,7 @@ pw, err := writer.NewParquetWriter(fw, new(MyStruct),
 )
 ```
 
-`ParquetWriter.Write` returns an error for a nil row or nil row pointer. `ParquetReader.Read` requires a non-nil pointer to a slice and uses its length as the requested row count. An unmarshal error leaves the reader at the start of the requested batch. Retry with a compatible destination, or use `SkipRows` to advance past rows you want to discard. Retrying the same data with the same destination can return the same error. `CSVWriter.Write` and `CSVWriter.WriteString` require exactly one field per schema column and return a field-count error before buffering the row.
+`ParquetWriter.Write` returns an error for a nil row or nil row pointer. `ParquetReader.Read` requires a non-nil pointer to a slice and uses its length as the requested row count. If the requested rows cannot be unmarshaled into the destination, `Read` returns the error, leaves the destination unchanged, and still consumes those rows, so the next read continues after them. To read them again, call `ResetWithContext` and skip back to them. `CSVWriter.Write` and `CSVWriter.WriteString` require exactly one field per schema column and return a field-count error before buffering the row.
 
 If a read, skip, or reset fails, check `errors.Is(err, reader.ErrResetRequired)` first. When it matches, the failing call also reports the underlying cause. Later calls that the failure blocks return `ErrResetRequired`:
 
