@@ -670,7 +670,14 @@ JSON output renders a `TIME` as `HH:MM:SS` with the column's fractional width. A
 
 A `TIMESTAMP` column stores a count of milliseconds, microseconds, or nanoseconds since the Unix epoch, and `JSONWriter`, `CSVWriter`, and `types.StrToParquetTypeWithLogical` accept either an RFC 3339 timestamp or that bare count. Bare counts must occupy the whole field, so `"123abc"` fails for both logical and legacy converted annotations.
 
-Local timestamps (`isAdjustedToUTC=false`) preserve the input's wall-clock fields. For a local millisecond column, `2023-07-01T00:00:00-07:00`, `2023-07-01T00:00:00Z`, and `2023-07-01T00:00:00` all render as `2023-07-01T00:00:00.000`. Through v3.13.2 the CSV and JSON writers first converted offset-bearing input to UTC, so they stored `07:00` in the local column for that `-07:00` example. They now store `00:00`. For a UTC-adjusted column, the same offset-bearing input renders as `2023-07-01T07:00:00.000Z`. Legacy converted timestamp types use UTC-adjusted semantics.
+Local timestamps (`isAdjustedToUTC=false`) preserve the input's wall-clock fields. For a local millisecond column, `2023-07-01T00:00:00-07:00`, `2023-07-01T00:00:00Z`, and `2023-07-01T00:00:00` all render as `2023-07-01T00:00:00.000`. Through v3.13.2 the CSV and JSON writers first converted offset-bearing input to UTC, so they stored `07:00` in the local column for that `-07:00` example. They now store `00:00`. For a UTC-adjusted column, the same offset-bearing input renders as `2023-07-01T07:00:00.000Z`, and input without an offset is taken as UTC; through v3.16.0 it was rejected.
+
+Legacy converted timestamp and time types stand for UTC-adjusted values, as the Parquet specification defines them:
+
+- A field tagged `convertedtype=TIMESTAMP_MILLIS`, `TIMESTAMP_MICROS`, `TIME_MILLIS`, or `TIME_MICROS` is written with a UTC-adjusted logical type. Add `isadjustedtoutc=false` for a local one.
+- A local millisecond or microsecond timestamp or time still carries the legacy converted type alongside its local logical type, as the specification requires for older readers. Its logical type decides how it is read. Nanosecond units have no converted type.
+- `ArrowWriter` writes a timestamp with a time zone as UTC-adjusted, and one without, like a time of day, as local.
+- Through v3.16.0 these tags and all Arrow timestamps were written with a local logical type, so readers such as PyArrow read those columns as local. Files already written keep their annotations.
 
 `types.TIMESTAMP_MILLISToTime`, `types.TIMESTAMP_MICROSToTime`, and `types.TIMESTAMP_NANOSToTime` return local timestamp fields in `time.UTC`. Through v3.13.2 they added the count to the epoch in `time.Local` and returned a time in that location. Daylight-saving changes could shift the displayed hour, and JSON output included a trailing `Z`. Callers using `.Unix()` on the returned time can now get a different instant. To interpret those fields in a particular location, construct a `time.Date` with the returned calendar and clock fields and the intended location.
 

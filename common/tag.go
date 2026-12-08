@@ -20,13 +20,14 @@ type fieldAttr struct {
 	CompressionCodec *parquet.CompressionCodec // nil means use file-level compression
 	CompressionLevel *int                      // nil means use codec default level
 
-	lengthSet         bool // whether the tag carried an explicit length
-	bloomFilter       bool
-	bloomFilterSize   int32
-	convertedType     string
-	isAdjustedToUTC   bool
-	fieldID           int32
-	logicalTypeFields map[string]string
+	lengthSet          bool // whether the tag carried an explicit length
+	bloomFilter        bool
+	bloomFilterSize    int32
+	convertedType      string
+	isAdjustedToUTC    bool
+	isAdjustedToUTCSet bool // whether the tag carried isadjustedtoutc
+	fieldID            int32
+	logicalTypeFields  map[string]string
 }
 
 func (mp *fieldAttr) update(key, val string) error {
@@ -65,6 +66,7 @@ func (mp *fieldAttr) update(key, val string) error {
 		if mp.isAdjustedToUTC, err = strconv.ParseBool(val); err != nil {
 			return fmt.Errorf("parse isadjustedtoutc value '%s': %w", val, err)
 		}
+		mp.isAdjustedToUTCSet = true
 	case "omitstats":
 		if mp.OmitStats, err = strconv.ParseBool(val); err != nil {
 			return fmt.Errorf("parse omitstats value '%s': %w", val, err)

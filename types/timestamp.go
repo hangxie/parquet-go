@@ -150,7 +150,8 @@ func timestampLabel(ts *parquet.TimestampType) string {
 func strToTimestampLogical(s string, ts *parquet.TimestampType) (any, error) {
 	if hasTimestampUnit(ts) {
 		t, err := time.Parse(time.RFC3339Nano, s)
-		if err != nil && !ts.IsAdjustedToUTC {
+		if err != nil {
+			// A zone-less text has no offset to apply, so a UTC-adjusted column takes it as UTC.
 			t, err = time.Parse(localTimestampLayout, s)
 		}
 		if err == nil {

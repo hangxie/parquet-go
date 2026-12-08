@@ -11,6 +11,28 @@ import (
 
 // Comprehensive tests for NewSchemaHandlerFromArrow function
 
+// TestNewSchemaHandlerFromArrow_TimeAnnotations pins that zoned timestamps are UTC-adjusted and zone-less timestamps and times of day local, all with the legacy converted type.
+func TestNewSchemaHandlerFromArrow_TimeAnnotations(t *testing.T) {
+	sh, err := NewSchemaHandlerFromArrow(arrow.NewSchema([]arrow.Field{
+		{Name: "zoned", Type: &arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: "America/New_York"}},
+		{Name: "naive", Type: &arrow.TimestampType{Unit: arrow.Millisecond}},
+		{Name: "time", Type: arrow.FixedWidthTypes.Time32ms},
+	}, nil))
+	require.NoError(t, err)
+
+	zoned := requireSchemaElementByName(t, sh, "Zoned")
+	require.Equal(t, parquet.ConvertedType_TIMESTAMP_MILLIS, zoned.GetConvertedType())
+	require.True(t, zoned.LogicalType.TIMESTAMP.IsAdjustedToUTC)
+
+	naive := requireSchemaElementByName(t, sh, "Naive")
+	require.Equal(t, parquet.ConvertedType_TIMESTAMP_MILLIS, naive.GetConvertedType())
+	require.False(t, naive.LogicalType.TIMESTAMP.IsAdjustedToUTC)
+
+	tm := requireSchemaElementByName(t, sh, "Time")
+	require.Equal(t, parquet.ConvertedType_TIME_MILLIS, tm.GetConvertedType())
+	require.False(t, tm.LogicalType.TIME.IsAdjustedToUTC)
+}
+
 func requireSchemaElementByName(t *testing.T, schemaHandler *SchemaHandler, name string) *parquet.SchemaElement {
 	t.Helper()
 	for _, element := range schemaHandler.SchemaElements {
@@ -446,6 +468,7 @@ func TestTypeConversion(t *testing.T) {
 				{Name: "f1-d64", Type: arrow.FixedWidthTypes.Date64},
 				{Name: "f1-t32ms", Type: arrow.FixedWidthTypes.Time32ms},
 				{Name: "f1-tsms", Type: arrow.FixedWidthTypes.Timestamp_ms},
+				{Name: "f1-tsms-naive", Type: &arrow.TimestampType{Unit: arrow.Millisecond}},
 				{
 					Name: "null-bool", Type: arrow.FixedWidthTypes.Boolean,
 					Nullable: true,
@@ -480,9 +503,11 @@ func TestTypeConversion(t *testing.T) {
 				"name=f1-d64, type=INT32, convertedtype=DATE, " +
 					"repetitiontype=REQUIRED",
 				"name=f1-t32ms, type=INT32, convertedtype=TIME_MILLIS, " +
-					"repetitiontype=REQUIRED",
+					"isadjustedtoutc=false, repetitiontype=REQUIRED",
 				"name=f1-tsms, type=INT64, convertedtype=TIMESTAMP_MILLIS, " +
-					"repetitiontype=REQUIRED",
+					"isadjustedtoutc=true, repetitiontype=REQUIRED",
+				"name=f1-tsms-naive, type=INT64, convertedtype=TIMESTAMP_MILLIS, " +
+					"isadjustedtoutc=false, repetitiontype=REQUIRED",
 				"name=null-bool, type=BOOLEAN, repetitiontype=OPTIONAL",
 				"name=null-f16, type=FIXED_LEN_BYTE_ARRAY, length=2, " +
 					"logicaltype=FLOAT16, repetitiontype=OPTIONAL",
@@ -491,9 +516,9 @@ func TestTypeConversion(t *testing.T) {
 				"name=null-d64, type=INT32, convertedtype=DATE, " +
 					"repetitiontype=OPTIONAL",
 				"name=null-t32ms, type=INT32, convertedtype=TIME_MILLIS, " +
-					"repetitiontype=OPTIONAL",
+					"isadjustedtoutc=false, repetitiontype=OPTIONAL",
 				"name=null-tsms, type=INT64, convertedtype=TIMESTAMP_MILLIS, " +
-					"repetitiontype=OPTIONAL",
+					"isadjustedtoutc=true, repetitiontype=OPTIONAL",
 			},
 			expectedErr: false,
 		},

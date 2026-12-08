@@ -81,14 +81,16 @@ func ConvertArrowToParquetSchema(schema *arrow.Schema) ([]string, error) {
 			if fieldType.Unit != arrow.Millisecond {
 				return nil, fmt.Errorf("unsupported arrow format: %s", fieldType.String())
 			}
-			metaData[k] = fmt.Sprintf("name=%s, type=%s, convertedtype=%s, repetitiontype=%s",
+			// An Arrow time of day carries no time zone, so it stays local.
+			metaData[k] = fmt.Sprintf("name=%s, type=%s, convertedtype=%s, isadjustedtoutc=false, repetitiontype=%s",
 				v.Name, parquet.Type_INT32, parquet.ConvertedType_TIME_MILLIS, repetitionType)
 		case *arrow.TimestampType:
 			if fieldType.Unit != arrow.Millisecond {
 				return nil, fmt.Errorf("unsupported arrow format: %s", fieldType.String())
 			}
-			metaData[k] = fmt.Sprintf("name=%s, type=%s, convertedtype=%s, repetitiontype=%s",
-				v.Name, parquet.Type_INT64, parquet.ConvertedType_TIMESTAMP_MILLIS, repetitionType)
+			// Arrow marks an instant with a time zone; a zone-less timestamp is local wall-clock time.
+			metaData[k] = fmt.Sprintf("name=%s, type=%s, convertedtype=%s, isadjustedtoutc=%t, repetitiontype=%s",
+				v.Name, parquet.Type_INT64, parquet.ConvertedType_TIMESTAMP_MILLIS, fieldType.TimeZone != "", repetitionType)
 		default:
 			return nil,
 				fmt.Errorf("unsupported arrow format: %s", v.Type.Name())

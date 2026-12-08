@@ -75,7 +75,8 @@ func TestFieldAttr_Update(t *testing.T) {
 		"precision-bad":                 {"precision", "abc", fieldAttr{}, "parse precision value"},
 		"fieldid-good":                  {"fieldid", "123", fieldAttr{fieldID: 123}, ""},
 		"fieldid-bad":                   {"fieldid", "abc", fieldAttr{}, "parse fieldid value"},
-		"isadjustedtoutc-good":          {"isadjustedtoutc", "true", fieldAttr{isAdjustedToUTC: true}, ""},
+		"isadjustedtoutc-good":          {"isadjustedtoutc", "true", fieldAttr{isAdjustedToUTC: true, isAdjustedToUTCSet: true}, ""},
+		"isadjustedtoutc-false":         {"isadjustedtoutc", "false", fieldAttr{isAdjustedToUTCSet: true}, ""},
 		"isadjustedtoutc-bad":           {"isadjustedtoutc", "abc", fieldAttr{}, "parse isadjustedtoutc value"},
 		"omitstats-good":                {"omitstats", "true", fieldAttr{OmitStats: true}, ""},
 		"omitstats-bad":                 {"omitstats", "abc", fieldAttr{}, "parse omitstats value"},
@@ -670,7 +671,7 @@ func TestNewSchemaElementFromTagMap(t *testing.T) {
 			},
 			"",
 		},
-		"timestamp-micros-logicaltype-sets-convertedtype": {
+		"timestamp-micros-local-logicaltype-sets-convertedtype": {
 			Tag{
 				fieldAttr: fieldAttr{
 					Type: "INT64",
@@ -690,6 +691,58 @@ func TestNewSchemaElementFromTagMap(t *testing.T) {
 				FieldID:        ToPtr(int32(0)),
 				ConvertedType:  ToPtr(parquet.ConvertedType_TIMESTAMP_MICROS),
 				LogicalType:    ToPtr(parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MICROS: parquet.NewMicroSeconds()}}}),
+			},
+			"",
+		},
+		"timestamp-millis-convertedtype-is-utc": {
+			Tag{fieldAttr: fieldAttr{Type: "INT64", convertedType: "TIMESTAMP_MILLIS"}},
+			parquet.SchemaElement{
+				Type:           ToPtr(parquet.Type_INT64),
+				TypeLength:     ToPtr(int32(0)),
+				RepetitionType: ToPtr(parquet.FieldRepetitionType_REQUIRED),
+				Scale:          ToPtr(int32(0)),
+				Precision:      ToPtr(int32(0)),
+				FieldID:        ToPtr(int32(0)),
+				ConvertedType:  ToPtr(parquet.ConvertedType_TIMESTAMP_MILLIS),
+				LogicalType:    ToPtr(parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: true, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}}),
+			},
+			"",
+		},
+		"timestamp-millis-convertedtype-explicitly-local": {
+			Tag{fieldAttr: fieldAttr{Type: "INT64", convertedType: "TIMESTAMP_MILLIS", isAdjustedToUTCSet: true}},
+			parquet.SchemaElement{
+				Type:           ToPtr(parquet.Type_INT64),
+				TypeLength:     ToPtr(int32(0)),
+				RepetitionType: ToPtr(parquet.FieldRepetitionType_REQUIRED),
+				Scale:          ToPtr(int32(0)),
+				Precision:      ToPtr(int32(0)),
+				FieldID:        ToPtr(int32(0)),
+				ConvertedType:  ToPtr(parquet.ConvertedType_TIMESTAMP_MILLIS),
+				LogicalType:    ToPtr(parquet.LogicalType{TIMESTAMP: &parquet.TimestampType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}}),
+			},
+			"",
+		},
+		"time-millis-convertedtype-with-local-logicaltype": {
+			Tag{
+				fieldAttr: fieldAttr{
+					Type:          "INT32",
+					convertedType: "TIME_MILLIS",
+					logicalTypeFields: map[string]string{
+						"logicaltype":                 "TIME",
+						"logicaltype.isadjustedtoutc": "false",
+						"logicaltype.unit":            "MILLIS",
+					},
+				},
+			},
+			parquet.SchemaElement{
+				Type:           ToPtr(parquet.Type_INT32),
+				TypeLength:     ToPtr(int32(0)),
+				RepetitionType: ToPtr(parquet.FieldRepetitionType_REQUIRED),
+				Scale:          ToPtr(int32(0)),
+				Precision:      ToPtr(int32(0)),
+				FieldID:        ToPtr(int32(0)),
+				ConvertedType:  ToPtr(parquet.ConvertedType_TIME_MILLIS),
+				LogicalType:    ToPtr(parquet.LogicalType{TIME: &parquet.TimeType{IsAdjustedToUTC: false, Unit: &parquet.TimeUnit{MILLIS: parquet.NewMilliSeconds()}}}),
 			},
 			"",
 		},

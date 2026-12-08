@@ -352,6 +352,13 @@ func TestStrToParquetTypeWithLogical(t *testing.T) {
 			expected: int64(1688169600000),
 		},
 		{
+			name:     "timestamp_millis_adjusted_zoneless_is_utc",
+			s:        "2023-07-01T00:00:00",
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			lT:       createTimestampLogicalType(true, false, false, true),
+			expected: int64(1688169600000),
+		},
+		{
 			name:     "timestamp_millis_adjusted_offset",
 			s:        "2023-07-01T00:00:00-07:00",
 			pT:       parquet.TypePtr(parquet.Type_INT64),
