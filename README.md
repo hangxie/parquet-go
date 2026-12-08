@@ -685,6 +685,14 @@ Legacy converted timestamp and time types stand for UTC-adjusted values, as the 
 
 Millisecond and microsecond conversions use the column's own unit. Through v3.8.3 the string write path scaled both from nanoseconds, so dates such as `2300-01-01T00:00:00Z` wrapped. It also truncated negative fractions toward zero, storing `1969-12-31T23:59:59.9995Z` as zero milliseconds instead of `-1`. Through v3.13.2 the exported time conversion helpers still scaled through nanoseconds, as did the `ToISO8601` helpers used by `marshal.ConvertToJSONFriendly`. They now read `253402300799999` milliseconds as `9999-12-31T23:59:59.999Z`. For `TIMESTAMP_NANOS` columns, the string writers reject dates outside the nanosecond range (roughly 1678 through 2262).
 
+`types.TimeToTIMESTAMP_NANOS` returns no error, so it cannot report a time outside that range:
+
+- The range runs from `1677-09-21T00:12:43.145224192Z` to `2262-04-11T23:47:16.854775807Z`.
+- Outside it the result is undefined, as for `time.Time.UnixNano`. For example, `2300-01-01` encodes as a count that reads back in 1715.
+- For a UTC-adjusted timestamp, the instant must fall inside the range. Check `t` against `time.Unix(0, math.MinInt64)` and `time.Unix(0, math.MaxInt64)` before calling.
+- For a local timestamp, the wall-clock fields must fall inside it, whatever `t`'s location. Check `time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)` instead. For example, `2262-04-12T00:00:00+01:00` is inside the range as an instant but outside it as a local timestamp.
+- v4 will return an error instead ([#732](https://github.com/hangxie/parquet-go/issues/732)).
+
 For `TIMESTAMP` columns, the CSV and JSON writers accept calendar years `0000` through `9999` in timestamp text. MILLIS and MICROS can render years outside that range, but the writers reject the resulting timestamp strings. To write those values back, supply the signed decimal tick count in the column's unit. For example, `10000-01-01T00:00:00.000Z` is `253402300800000` milliseconds or `253402300800000000` microseconds. In JSON, a quoted count preserves every digit even when an intermediate tool uses floating-point numbers.
 
 A `TIMESTAMP` annotation that names no unit, including one whose unit field is set to a member this release does not know, describes nothing about the value, so the column's own `INT64` scan reads it.

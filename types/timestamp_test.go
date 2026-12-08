@@ -1,6 +1,7 @@
 package types
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -125,6 +126,42 @@ func TestTimestampConversions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTimeToTIMESTAMP_NANOSRange pins the ends of the range the README documents for TimeToTIMESTAMP_NANOS.
+func TestTimeToTIMESTAMP_NANOSRange(t *testing.T) {
+	first := time.Date(1677, 9, 21, 0, 12, 43, 145224192, time.UTC)
+	last := time.Date(2262, 4, 11, 23, 47, 16, 854775807, time.UTC)
+	require.Equal(t, time.Unix(0, math.MinInt64).UTC(), first)
+	require.Equal(t, time.Unix(0, math.MaxInt64).UTC(), last)
+	for _, adjusted := range []bool{false, true} {
+		require.Equal(t, int64(math.MinInt64), TimeToTIMESTAMP_NANOS(first, adjusted))
+		require.Equal(t, int64(math.MaxInt64), TimeToTIMESTAMP_NANOS(last, adjusted))
+		require.Equal(t, last, TIMESTAMP_NANOSToTime(TimeToTIMESTAMP_NANOS(last, adjusted), adjusted))
+	}
+
+	// A local timestamp encodes its wall-clock fields, so the range applies to them, not to the instant.
+	east, west := time.FixedZone("UTC+1", 3600), time.FixedZone("UTC-1", -3600)
+	lastEast := time.Date(2262, 4, 11, 23, 47, 16, 854775807, east)
+	firstWest := time.Date(1677, 9, 21, 0, 12, 43, 145224192, west)
+	require.Equal(t, int64(math.MaxInt64), TimeToTIMESTAMP_NANOS(lastEast, false))
+	require.Equal(t, int64(math.MinInt64), TimeToTIMESTAMP_NANOS(firstWest, false))
+	require.Equal(t, int64(math.MaxInt64)-int64(time.Hour), TimeToTIMESTAMP_NANOS(lastEast, true))
+	require.Equal(t, int64(math.MinInt64)+int64(time.Hour), TimeToTIMESTAMP_NANOS(firstWest, true))
+
+	// 2262-04-12T00:00:00+01:00 is inside the range as an instant but past it as wall-clock fields.
+	pastEast := time.Date(2262, 4, 12, 0, 0, 0, 0, east)
+	wallClock := time.Date(pastEast.Year(), pastEast.Month(), pastEast.Day(), pastEast.Hour(), pastEast.Minute(), pastEast.Second(), pastEast.Nanosecond(), time.UTC)
+	require.False(t, pastEast.After(last))
+	require.True(t, wallClock.After(last))
+	require.Equal(t, pastEast.UnixNano(), TimeToTIMESTAMP_NANOS(pastEast, true))
+
+	int64T := parquet.Type_INT64
+	got, err := StrToParquetTypeWithLogical("2262-04-12T00:00:00+01:00", &int64T, nil, createTimestampLogicalType(false, false, true, true), 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, pastEast.UnixNano(), got)
+	_, err = StrToParquetTypeWithLogical("2262-04-12T00:00:00+01:00", &int64T, nil, createTimestampLogicalType(false, false, true, false), 0, 0)
+	require.ErrorContains(t, err, "outside the range a nanosecond count can hold")
 }
 
 // TestTimestampSpellingsAgree covers the two ways a TIMESTAMP can be annotated. The logical
