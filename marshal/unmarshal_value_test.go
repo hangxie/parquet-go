@@ -22,8 +22,9 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 	ol := OldList{Array: []int32{}}
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), int32(42), false))
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), -3.0, false))
-	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), 1.9, false), "expected a finite, in-range integer")
-	require.Equal(t, []int32{42, -3}, ol.Array)
+	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), 1.9, false))
+	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&ol).Elem(), 1e10, false), "out of range")
+	require.Equal(t, []int32{42, -3, 1}, ol.Array)
 
 	// A UINT_32 element is the unsigned number in a wider slice, as a scalar field's value is
 	type WideList struct {
@@ -31,7 +32,7 @@ func TestHandleOldListLeaf_Coverage(t *testing.T) {
 	}
 	wl := WideList{}
 	require.NoError(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), int32(-1), true))
-	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), -1.0, false), "expected a finite, in-range integer")
+	require.ErrorContains(t, handleOldListLeaf(reflect.ValueOf(&wl).Elem(), -1.0, false), "out of range")
 	require.Equal(t, []uint64{4294967295}, wl.Array)
 
 	// A platform-sized element reads as a scalar field does
@@ -211,13 +212,17 @@ func TestFloatFitsIntegerBounds(t *testing.T) {
 			require.True(t, floatFitsInteger(dst.Kind(), lower))
 			require.False(t, floatFitsInteger(dst.Kind(), math.Floor(math.Nextafter(lower, math.Inf(-1)))))
 			require.True(t, floatFitsInteger(dst.Kind(), math.Floor(math.Nextafter(upper, 0))))
+			require.True(t, floatFitsInteger(dst.Kind(), math.Nextafter(upper, 0)))
 			require.False(t, floatFitsInteger(dst.Kind(), upper))
+			for _, n := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+				require.False(t, floatFitsInteger(dst.Kind(), n))
+			}
 		})
 	}
 }
 
 func TestSetPrimitiveValueIntegerRange(t *testing.T) {
-	const invalidFloat = "expected a finite, in-range integer"
+	const invalidFloat = "out of range"
 	type count int8
 	type platformCount int
 	for _, tc := range []struct {
@@ -245,7 +250,13 @@ func TestSetPrimitiveValueIntegerRange(t *testing.T) {
 		{math.Nextafter(0x1p64, 0), uint64(0xfffffffffffff800), ""},
 		{0x1p64, uint64(0), invalidFloat},
 		{math.Copysign(0, -1), uint8(0), ""},
-		{1.9, int8(0), invalidFloat},
+		{1.9, int8(1), ""},
+		{-1.9, int8(-1), ""},
+		{127.9, int8(127), ""},
+		{-128.9, int8(-128), ""},
+		{128.0, int8(0), invalidFloat},
+		{-0.9, uint8(0), ""},
+		{-1.0, uint8(0), invalidFloat},
 		{math.NaN(), int32(0), invalidFloat},
 		{math.Inf(-1), int64(0), invalidFloat},
 		{math.Inf(1), uint64(0), invalidFloat},
@@ -273,6 +284,43 @@ func TestSetPrimitiveValueIntegerRange(t *testing.T) {
 	}
 }
 
+// TestSetPrimitiveValueFloat32Range pins that a finite double reads into a float32 field rounded, unless it overflows the float32 range.
+func TestSetPrimitiveValueFloat32Range(t *testing.T) {
+	type temperature float32
+	for _, tc := range []struct {
+		value     float64
+		field     any
+		wantError bool
+	}{
+		{1.9, float32(1.9), false},
+		{math.MaxFloat32, temperature(math.MaxFloat32), false},
+		{-math.MaxFloat32, float32(-math.MaxFloat32), false},
+		{math.Nextafter(math.MaxFloat32, math.Inf(1)), float32(math.MaxFloat32), false},
+		{math.Nextafter(math.MaxFloat32+0x1p103, 0), float32(math.MaxFloat32), false},
+		// Halfway between MaxFloat32 and 2^128 rounds to even, which is infinity.
+		{math.MaxFloat32 + 0x1p103, float32(0), true},
+		{-(math.MaxFloat32 + 0x1p103), temperature(0), true},
+		{1e300, float32(0), true},
+		{-1e300, temperature(0), true},
+		{math.Inf(1), float32(math.Inf(1)), false},
+	} {
+		t.Run(fmt.Sprintf("%v to %T", tc.value, tc.field), func(t *testing.T) {
+			dst := reflect.New(reflect.TypeOf(tc.field)).Elem()
+			err := setPrimitiveValue(dst, tc.value)
+			if tc.wantError {
+				require.ErrorContains(t, err, "out of range")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.field, dst.Interface())
+		})
+	}
+
+	var f float32
+	require.NoError(t, setPrimitiveValue(reflect.ValueOf(&f).Elem(), math.NaN()))
+	require.True(t, math.IsNaN(float64(f)))
+}
+
 // TestSetPrimitiveValuePlatformSizedRange pins that int, uint and uintptr fields take a value past 32 bits only where they are 64 bits wide.
 func TestSetPrimitiveValuePlatformSizedRange(t *testing.T) {
 	intT, uintT, uintptrT := reflect.TypeFor[int](), reflect.TypeFor[uint](), reflect.TypeFor[uintptr]()
@@ -283,12 +331,12 @@ func TestSetPrimitiveValuePlatformSizedRange(t *testing.T) {
 	}{
 		{int64(1 << 31), intT, "out of range"},
 		{int64(math.MinInt32 - 1), intT, "out of range"},
-		{0x1p31, intT, "expected a finite, in-range integer"},
-		{-0x1p31 - 1, intT, "expected a finite, in-range integer"},
+		{0x1p31, intT, "out of range"},
+		{-0x1p31 - 1, intT, "out of range"},
 		{uint64(1 << 32), uintT, "out of range"},
-		{0x1p32, uintT, "expected a finite, in-range integer"},
+		{0x1p32, uintT, "out of range"},
 		{uint64(1 << 32), uintptrT, "out of range"},
-		{0x1p32, uintptrT, "expected a finite, in-range integer"},
+		{0x1p32, uintptrT, "out of range"},
 	} {
 		t.Run(fmt.Sprintf("%T(%v) to %v", tc.value, tc.value, tc.field), func(t *testing.T) {
 			dst := reflect.New(tc.field).Elem()

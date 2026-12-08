@@ -2154,8 +2154,9 @@ func TestReadRetriesAfterCancellation(t *testing.T) {
 }
 
 func TestReadNumericConversions(t *testing.T) {
-	const invalidFloat = "expected a finite, in-range integer"
+	const invalidFloat = "out of range"
 	type smallInt int8
+	type smallFloat float32
 	type textField string
 	for _, tc := range []struct {
 		name, physical     string
@@ -2166,7 +2167,11 @@ func TestReadNumericConversions(t *testing.T) {
 		{"signed max", "DOUBLE", 127.0, smallInt(127), ""},
 		{"below signed min", "DOUBLE", -129.0, int8(0), invalidFloat},
 		{"above signed max", "DOUBLE", 1e10, int8(0), invalidFloat},
-		{"fraction", "DOUBLE", 1.9, int8(0), invalidFloat},
+		{"fraction truncates", "DOUBLE", 1.9, int8(1), ""},
+		{"negative fraction truncates", "DOUBLE", -1.9, int8(-1), ""},
+		{"fraction truncating into range", "DOUBLE", 255.9, uint8(255), ""},
+		{"negative fraction to unsigned zero", "DOUBLE", -0.5, uint8(0), ""},
+		{"negative fraction below unsigned", "DOUBLE", -1.5, uint8(0), invalidFloat},
 		{"NaN", "DOUBLE", math.NaN(), int32(0), invalidFloat},
 		{"positive infinity", "FLOAT", float32(math.Inf(1)), int16(0), invalidFloat},
 		{"negative infinity", "DOUBLE", math.Inf(-1), uint64(0), invalidFloat},
@@ -2177,6 +2182,13 @@ func TestReadNumericConversions(t *testing.T) {
 		{"signed 64 overflow", "DOUBLE", 0x1p63, int64(0), invalidFloat},
 		{"unsigned 64 near max", "DOUBLE", math.Nextafter(0x1p64, 0), uint64(0xfffffffffffff800), ""},
 		{"unsigned 64 overflow", "DOUBLE", 0x1p64, uint64(0), invalidFloat},
+		{"double rounds into float32", "DOUBLE", 1.9, smallFloat(1.9), ""},
+		{"double at float32 max", "DOUBLE", float64(math.MaxFloat32), float32(math.MaxFloat32), ""},
+		{"double rounding down to float32 max", "DOUBLE", math.Nextafter(math.MaxFloat32, math.Inf(1)), float32(math.MaxFloat32), ""},
+		{"double rounding up to float32 infinity", "DOUBLE", math.MaxFloat32 + 0x1p103, float32(0), invalidFloat},
+		{"double above float32", "DOUBLE", 1e300, float32(0), invalidFloat},
+		{"double below float32", "DOUBLE", -1e300, smallFloat(0), invalidFloat},
+		{"infinity into float32", "DOUBLE", math.Inf(-1), float32(math.Inf(-1)), ""},
 		{"integer to string", "INT32", int32(65), "", "cannot convert value of type int32 to type string"},
 		{"integer to named string", "INT64", int64(65), textField(""), "cannot convert value of type int64 to type reader.textField"},
 	} {
