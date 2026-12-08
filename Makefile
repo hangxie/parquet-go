@@ -88,6 +88,12 @@ compat-test: deps testdata
 	@echo "==> Running unit tests"
 	@CGO_ENABLED=1 go test -race -count 1 -trimpath ./...
 
+# CI-only: a 32-bit build, where int, uint and uintptr are 32 bits wide; the race detector needs a 64-bit target.
+.PHONY: test-386
+test-386: deps testdata
+	@echo "==> Running unit tests for GOARCH=386"
+	@CGO_ENABLED=0 GOARCH=386 go test -count 1 -trimpath ./...
+
 .PHONY: test
 test: deps testdata  ## Run unit tests and build coverage reports
 	@echo "==> Running unit tests with coverage"
