@@ -38,7 +38,7 @@ func parseLineString(b []byte, be bool, off, precision int, gType uint32) ([][]f
 	}
 	off += 4
 
-	if off+int(numPoints)*wkbOrdinates(gType)*8 > len(b) {
+	if !pointsFit(numPoints, gType, len(b)-off) {
 		return nil, 0, false
 	}
 
@@ -52,6 +52,11 @@ func parseLineString(b []byte, be bool, off, precision int, gType uint32) ([][]f
 		off = newOff
 	}
 	return coords, off, true
+}
+
+// pointsFit reports whether numPoints coordinates fit in remaining bytes, sized in uint64 so a 32-bit int cannot overflow.
+func pointsFit(numPoints, gType uint32, remaining int) bool {
+	return uint64(numPoints)*uint64(wkbOrdinates(gType))*8 <= uint64(remaining)
 }
 
 // parsePolygon parses a WKB Polygon and returns the coordinates and bytes consumed
@@ -80,7 +85,7 @@ func parsePolygon(b []byte, be bool, off, precision int, gType uint32) ([][][]fl
 		}
 		off += 4
 
-		if off+int(numPoints)*wkbOrdinates(gType)*8 > len(b) {
+		if !pointsFit(numPoints, gType, len(b)-off) {
 			return nil, 0, false
 		}
 

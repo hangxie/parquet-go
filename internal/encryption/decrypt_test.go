@@ -38,6 +38,15 @@ func TestDecodeModule(t *testing.T) {
 			}(),
 			wantErr: "exceeds available bytes",
 		},
+		{
+			name: "declared length past int32",
+			buf: func() []byte {
+				buf := make([]byte, 4)
+				binary.LittleEndian.PutUint32(buf, 0xfffffff0)
+				return append(buf, []byte("abc")...)
+			}(),
+			wantErr: "encrypted module length 4294967280 exceeds available bytes 3",
+		},
 	}
 
 	for _, tt := range tests {

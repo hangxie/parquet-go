@@ -81,7 +81,7 @@ func cappedCap(n uint32, remaining int) int {
 	if remaining < 0 {
 		remaining = 0
 	}
-	if int(n) > remaining {
+	if uint64(n) > uint64(remaining) {
 		return remaining
 	}
 	return int(n)

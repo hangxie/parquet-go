@@ -25,11 +25,11 @@ func DecodeModule(buf []byte) ([]byte, error) {
 	if len(buf) < lengthSize {
 		return nil, fmt.Errorf("encrypted module too short: %d", len(buf))
 	}
-	n := int(binary.LittleEndian.Uint32(buf[:lengthSize]))
-	if n < 0 || len(buf)-lengthSize < n {
+	n := binary.LittleEndian.Uint32(buf[:lengthSize])
+	if uint64(n) > uint64(len(buf)-lengthSize) {
 		return nil, fmt.Errorf("encrypted module length %d exceeds available bytes %d", n, len(buf)-lengthSize)
 	}
-	return buf[lengthSize : lengthSize+n], nil
+	return buf[lengthSize : lengthSize+int(n)], nil
 }
 
 // ModuleSizeError reports an encrypted module longer than the caller's limit.
