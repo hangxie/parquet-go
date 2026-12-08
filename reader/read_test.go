@@ -1887,7 +1887,7 @@ func TestReadIntegerOutOfRange(t *testing.T) {
 	defer func() { _ = pr.ReadStop() }()
 	rows := make([]destRow, 1)
 	require.ErrorContains(t, pr.ReadWithContext(t.Context(), &rows), "integer value 1000 out of range for int8")
-	require.NoError(t, pr.SkipRowsWithContext(t.Context(), 1))
+	// The failed row is consumed, so a caller that logs the error and reads on gets the next one.
 	require.NoError(t, pr.ReadWithContext(t.Context(), &rows))
 	require.Equal(t, []destRow{{Count: 42}}, rows)
 }
@@ -2024,7 +2024,8 @@ func TestReadRejectsInvalidDestination(t *testing.T) {
 	require.Equal(t, "0", got[0].Str1)
 }
 
-func TestReadRetriesIncompatibleDestination(t *testing.T) {
+// TestReadErrorConsumesBatch pins that a read failing to unmarshal consumes its batch, as in v3.13.2, and leaves the destination unchanged.
+func TestReadErrorConsumesBatch(t *testing.T) {
 	type row struct {
 		Name   string  `parquet:"name=name, type=BYTE_ARRAY"`
 		Values []int32 `parquet:"name=values, type=INT32, repetitiontype=REPEATED"`
@@ -2039,27 +2040,21 @@ func TestReadRetriesIncompatibleDestination(t *testing.T) {
 	}
 	require.NoError(t, pw.WriteStopWithContext(ctx))
 	for _, tc := range []struct {
-		name    string
-		batch   int
-		partial bool
+		name  string
+		batch int
 	}{
-		{"one", 1, false},
-		{"past_end", len(want) + 1, false},
-		{"partial", 2, true},
+		{"one", 1},
+		{"two", 2},
+		{"past_end", len(want) + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(f.Bytes()), new(row))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
 			bad := make([]int32, tc.batch)
-			if tc.partial {
-				path := common.PathToStr([]string{pr.SchemaHandler.GetRootInName(), "Name"})
-				require.ErrorContains(t, pr.ReadPartialWithContext(ctx, &bad, path), "cannot convert")
-			} else {
-				require.ErrorContains(t, pr.ReadWithContext(ctx, &bad), "cannot convert")
-			}
+			require.ErrorContains(t, pr.ReadWithContext(ctx, &bad), "cannot convert")
 			require.Equal(t, make([]int32, tc.batch), bad)
-			for _, r := range want {
+			for _, r := range want[min(tc.batch, len(want)):] {
 				got := make([]row, 1)
 				require.NoError(t, pr.ReadWithContext(ctx, &got))
 				require.Equal(t, []row{r}, got)
@@ -2069,6 +2064,18 @@ func TestReadRetriesIncompatibleDestination(t *testing.T) {
 			require.Empty(t, got)
 		})
 	}
+
+	t.Run("partial", func(t *testing.T) {
+		pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytes(f.Bytes()), new(row))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+		path := common.PathToStr([]string{pr.SchemaHandler.GetRootInName(), "Name"})
+		bad := make([]int32, 2)
+		require.ErrorContains(t, pr.ReadPartialWithContext(ctx, &bad, path), "cannot convert")
+		names := make([]string, 2)
+		require.NoError(t, pr.ReadPartialWithContext(ctx, &names, path))
+		require.Equal(t, []string{"third"}, names)
+	})
 }
 
 type cancelDuringRead struct {
