@@ -51,7 +51,7 @@ func (pr *ParquetReader) SkipRows(num int64) error {
 
 // SkipRowsWithContext skips num rows across all value columns using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) SkipRowsWithContext(ctx context.Context, num int64) error {
-	if err := pr.setCursorContext(ctx); err != nil {
+	if err := pr.setRowCursorContext(ctx); err != nil {
 		return err
 	}
 	if num <= 0 {
@@ -158,8 +158,10 @@ func (pr *ParquetReader) SkipRowsByPathWithContext(ctx context.Context, pathStr 
 
 	if cb, ok := pr.ColumnBuffers[pathStr]; !ok {
 		return fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
+	} else if cb.cursorInvalid {
+		return ErrResetRequired
 	} else if _, err := cb.SkipRows(int64(num)); err != nil {
-		return pr.requireReset(fmt.Errorf("skip rows by path %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), err))
+		return pr.invalidateColumn(cb, fmt.Errorf("skip rows by path %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), err))
 	}
 
 	return nil
@@ -227,9 +229,12 @@ func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathSt
 	}
 
 	if cb, ok := pr.ColumnBuffers[pathStr]; ok {
+		if cb.cursorInvalid {
+			return nil, nil, nil, ErrResetRequired
+		}
 		table, _, rerr := cb.ReadRows(int64(num))
 		if rerr != nil {
-			return []any{}, []int32{}, []int32{}, pr.requireReset(fmt.Errorf("read rows %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), rerr))
+			return []any{}, []int32{}, []int32{}, pr.invalidateColumn(cb, fmt.Errorf("read rows %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), rerr))
 		}
 		return table.Values, table.RepetitionLevels, table.DefinitionLevels, nil
 	}

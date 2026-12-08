@@ -13,7 +13,7 @@ func (pr *ParquetReader) GetNumRows() int64 {
 	return pr.Footer.GetNumRows()
 }
 
-// ErrResetRequired means reads and skips are blocked until [ParquetReader.ResetWithContext] succeeds or [ParquetReader.SetSchemaHandlerFromJSON] installs fresh buffers.
+// ErrResetRequired reports reads and skips blocked by an earlier failure until [ParquetReader.ResetWithContext] or [ParquetReader.SetSchemaHandlerFromJSON]; replacing a failed column's buffer unblocks only that column.
 var ErrResetRequired = errors.New("reader cursor is invalid; reset required")
 
 // Reset closes and recreates all column buffers, allowing the file to be
@@ -53,7 +53,7 @@ func (pr *ParquetReader) ResetWithContext(ctx context.Context) error {
 		}
 		pr.ColumnBuffers[pathStr] = newCB
 	}
-	pr.resetRequired = false
+	pr.resetRequired, pr.rowResetRequired = false, false
 	return nil
 }
 

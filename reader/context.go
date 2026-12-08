@@ -36,6 +36,7 @@ func (pr *ParquetReader) setContext(ctx context.Context) error {
 	return nil
 }
 
+// setCursorContext prepares a column read or skip, which a failed row operation blocks.
 func (pr *ParquetReader) setCursorContext(ctx context.Context) error {
 	if pr.resetRequired {
 		return ErrResetRequired
@@ -43,7 +44,22 @@ func (pr *ParquetReader) setCursorContext(ctx context.Context) error {
 	return pr.setContext(ctx)
 }
 
+// setRowCursorContext prepares a row read or skip, which any failed operation blocks since it moves every column.
+func (pr *ParquetReader) setRowCursorContext(ctx context.Context) error {
+	if pr.rowResetRequired {
+		return ErrResetRequired
+	}
+	return pr.setCursorContext(ctx)
+}
+
 func (pr *ParquetReader) requireReset(cause error) error {
 	pr.resetRequired = true
+	return fmt.Errorf("%w: %w", ErrResetRequired, cause)
+}
+
+// invalidateColumn blocks cb until its buffer is replaced, and row operations until a reset realigns every column.
+func (pr *ParquetReader) invalidateColumn(cb *ColumnBufferType, cause error) error {
+	cb.cursorInvalid = true
+	pr.rowResetRequired = true
 	return fmt.Errorf("%w: %w", ErrResetRequired, cause)
 }
