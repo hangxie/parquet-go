@@ -260,9 +260,16 @@ var integerBounds = [...]struct{ lower, upper float64 }{
 	reflect.Uintptr: {0, math.Ldexp(1, reflect.TypeFor[uintptr]().Bits())},
 }
 
+// floatFitsInteger reports whether n, truncated toward zero as a Go conversion does, is in the integer kind's range; NaN and infinities are not.
 func floatFitsInteger(kind reflect.Kind, n float64) bool {
 	bounds := integerBounds[kind]
-	return n >= bounds.lower && n < bounds.upper && n == math.Trunc(n)
+	t := math.Trunc(n)
+	return t >= bounds.lower && t < bounds.upper
+}
+
+// overflowsFloat32 reports a finite value that rounds to an infinity as a float32.
+func overflowsFloat32(n float64) bool {
+	return !math.IsInf(n, 0) && math.IsInf(float64(float32(n)), 0)
 }
 
 func setPrimitiveValue(po reflect.Value, val any) error {
@@ -286,7 +293,10 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 			return fmt.Errorf("cannot convert value of type %v to type %v", valueType, poType)
 		} else {
 			if value.CanFloat() && (po.CanInt() || po.CanUint()) && !floatFitsInteger(poType.Kind(), value.Float()) {
-				return fmt.Errorf("cannot read %v into %v: expected a finite, in-range integer", val, poType)
+				return fmt.Errorf("value %v out of range for %v", val, poType)
+			}
+			if value.CanFloat() && poType.Kind() == reflect.Float32 && overflowsFloat32(value.Float()) {
+				return fmt.Errorf("value %v out of range for %v", val, poType)
 			}
 			if integerOutOfRange(po, value) {
 				return fmt.Errorf("integer value %v out of range for %v", val, poType)

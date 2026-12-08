@@ -351,8 +351,10 @@ Reading an integer into an integer field returns an error if the value falls out
 
 When reading into typed fields:
 
-- A `FLOAT` or `DOUBLE` fits an integer field if the value is finite, integral, and in range. For example, `127.0` fits an `int8`, and negative zero reads as zero.
-- A fractional or out-of-range value, NaN, or either infinity makes the read call return an error. Earlier releases silently accepted these values. To retain truncation, read into a floating-point field, check the range, and truncate explicitly.
+- A `FLOAT` or `DOUBLE` read into an integer field is truncated toward zero, as a Go conversion does: `1.9` reads as 1, `-1.9` as -1, and `-0.5` as 0 even into an unsigned field.
+- The read call returns an error only when the truncated value is outside the field's range, as `256.0` is for a `uint8`, and for NaN or either infinity. Through v3.15.0 these read without an error as a platform-dependent value; v3.16.0 also rejected every fractional value.
+- A `DOUBLE` read into a `float32` field is rounded to its precision. The read call returns an error only when a finite value rounds to an infinity, as `1e300` does, which through v3.16.0 read as an infinity. A value slightly above the largest `float32` that rounds down to it reads without an error. NaN and infinities read as themselves.
+- An integer read into a `float32` or `float64` field is rounded to its precision without an error.
 - Reading an `INT32` or `INT64` column into a string field makes the read call return an error. Earlier releases treated the integer as a Unicode code point. To get `"A"` from 65, read the integer and use `string(rune(n))`. For `"65"`, format the integer as decimal.
 
 ### Logical Types
