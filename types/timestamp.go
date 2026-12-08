@@ -55,7 +55,7 @@ func TIMESTAMP_MICROSToISO8601(micros int64, adjustedToUTC bool) string {
 	return formatTimestamp(TIMESTAMP_MICROSToTime(micros, adjustedToUTC), localTimestampLayout+".000000", adjustedToUTC)
 }
 
-// TimeToTIMESTAMP_NANOS encodes the instant if adjustedToUTC or the input's wall-clock fields otherwise.
+// TimeToTIMESTAMP_NANOS encodes the instant if adjustedToUTC or the input's wall-clock fields otherwise; the result is undefined if what it encodes, read as UTC, is outside 1677-09-21 to 2262-04-11.
 func TimeToTIMESTAMP_NANOS(t time.Time, adjustedToUTC bool) int64 {
 	return timestampTime(t, adjustedToUTC).UnixNano()
 }
