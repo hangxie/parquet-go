@@ -279,6 +279,8 @@ jsonSchema := `{
 }`
 ```
 
+A writer created without a schema takes one from `pw.SetSchemaHandlerFromJSON` before its first row. A schema the writer rejects, such as a BOOLEAN column with dictionary encoding, leaves its current schema in place, and the schema cannot change once rows are written. Through v3.16.0 a rejected schema was installed anyway, and a later change produced a footer that did not match the rows.
+
 Installing a schema with `pr.SetSchemaHandlerFromJSON` clears `pr.ObjType`. By default, the next `ReadByNumber` returns rows of an anonymous struct type, even when the new schema matches every field of the original named struct. To keep receiving rows of a compatible named type, set `pr.ObjType = reflect.TypeOf(MyStruct{})` after each replacement and before reading.
 
 ### CSV Metadata
