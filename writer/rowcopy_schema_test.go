@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
 
@@ -22,7 +23,7 @@ func TestSchemaCopier(t *testing.T) {
 			Vals [][]byte `parquet:"name=vals, type=BYTE_ARRAY, repetitiontype=REPEATED"`
 		}
 		src := row{Vals: [][]byte{[]byte("a")}}
-		got := newCopier(t, new(row)).copyRow(src)
+		got := mustSchemaCopy(t, newCopier(t, new(row)), src)
 		src.Vals[0][0] = 'x'
 		require.Equal(t, []string{"a"}, reflect.ValueOf(got).Field(0).Interface())
 	})
@@ -33,7 +34,7 @@ func TestSchemaCopier(t *testing.T) {
 			Extra []byte
 		}
 		src := row{ID: 1, Extra: []byte("a")}
-		got := newCopier(t, new(row)).copyRow(src).(row)
+		got := mustSchemaCopy(t, newCopier(t, new(row)), src).(row)
 		src.Extra[0] = 'x'
 		require.Equal(t, "x", string(got.Extra))
 	})
@@ -45,7 +46,7 @@ func TestSchemaCopier(t *testing.T) {
 		}
 		src := node{ID: 1}
 		src.Next = &src
-		got := newCopier(t, new(node)).copyRow(src).(node)
+		got := mustSchemaCopy(t, newCopier(t, new(node)), src).(node)
 		require.Equal(t, int64(1), got.ID)
 		require.Same(t, &src, got.Next)
 	})
@@ -56,7 +57,7 @@ func TestSchemaCopier(t *testing.T) {
 		}
 		name := []byte("a")
 		src := map[string]any{"Name": name, "Other": []byte("b")}
-		got := newCopier(t, new(row)).copyRow(src).(map[string]any)
+		got := mustSchemaCopy(t, newCopier(t, new(row)), src).(map[string]any)
 		name[0] = 'x'
 		require.Equal(t, map[string]any{"Name": "a"}, got)
 	})
@@ -68,7 +69,7 @@ func TestSchemaCopier(t *testing.T) {
 		}
 		sc := newCopier(t, new(row))
 		require.Nil(t, sc.plan(reflect.TypeFor[row](), sc.sh.PathMap))
-		require.Nil(t, sc.copyRow(nil))
+		require.Nil(t, mustSchemaCopy(t, sc, nil))
 	})
 
 	t.Run("interface-holding-a-group", func(t *testing.T) {
@@ -85,12 +86,12 @@ func TestSchemaCopier(t *testing.T) {
 		}
 		v := []byte("a")
 		src := map[string]any{"Inner": inner{V: v}, "Flat": flat{N: 1}, "Opt": nil}
-		got := newCopier(t, new(row)).copyRow(src).(map[string]any)
+		got := mustSchemaCopy(t, newCopier(t, new(row)), src).(map[string]any)
 		v[0] = 'x'
 		require.Equal(t, "a", reflect.ValueOf(got["Inner"]).Field(0).String())
 		require.Equal(t, flat{N: 1}, got["Flat"])
 		require.Nil(t, got["Opt"])
-		require.Nil(t, newCopier(t, new(row)).copyRow(map[string]any(nil)))
+		require.Nil(t, mustSchemaCopy(t, newCopier(t, new(row)), map[string]any(nil)))
 	})
 
 	t.Run("recursive-type-at-one-path", func(t *testing.T) {
@@ -108,7 +109,7 @@ func TestSchemaCopier(t *testing.T) {
 		require.NotNil(t, c)
 		src := rec{&rec{nil}}
 		dst := reflect.New(reflect.TypeFor[rec]()).Elem()
-		c(dst, reflect.ValueOf(src))
+		require.NoError(t, c(new(cycle.Guard), dst, reflect.ValueOf(src)))
 		got := dst.Interface().(rec)
 		require.Equal(t, src, got)
 		require.NotSame(t, src[0], got[0])
@@ -138,10 +139,10 @@ func TestSchemaCopier(t *testing.T) {
 		}
 		pw, _, err := createTestParquetWriter(new(row), WithNP(1))
 		require.NoError(t, err)
-		_ = pw.copyRow(row{ID: 1})
+		_, _ = pw.copyRow(row{ID: 1})
 		first := pw.rowCopier
 		require.NoError(t, pw.SetSchemaHandlerFromJSON(`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=id, inname=ID, type=INT64"}]}`))
-		_ = pw.copyRow(row{ID: 1})
+		_, _ = pw.copyRow(row{ID: 1})
 		require.NotSame(t, first, pw.rowCopier)
 		require.Same(t, pw.SchemaHandler, pw.rowCopier.sh)
 	})
@@ -160,12 +161,12 @@ func TestSchemaCopierPreservesFieldContracts(t *testing.T) {
 	require.NoError(t, err)
 	sc := newSchemaCopier(sh)
 	raw := printableBytes("abc")
-	projected := reflect.ValueOf(sc.copyRow(struct {
+	projected := reflect.ValueOf(mustSchemaCopy(t, sc, struct {
 		ID  int32
 		Raw fmt.Stringer
 	}{42, raw}))
-	asMap := sc.copyRow(map[string][]byte{"Raw": raw}).(map[string][]byte)
-	asStruct := reflect.ValueOf(sc.copyRow(row{42, raw}))
+	asMap := mustSchemaCopy(t, sc, map[string][]byte{"Raw": raw}).(map[string][]byte)
+	asStruct := reflect.ValueOf(mustSchemaCopy(t, sc, row{42, raw}))
 	raw[0] = 'z'
 	require.Equal(t, "abc", projected.FieldByName("Raw").Interface().(fmt.Stringer).String())
 	require.Equal(t, []byte("abc"), asMap["Raw"])
@@ -192,7 +193,7 @@ func TestSchemaCopierFiltersFieldsWhenPreservingTypes(t *testing.T) {
 		require.NoError(t, err)
 		k := key{ID: 17, Ignored: ignored}
 		src := row{map[key]int32{k: 42}}
-		got := newSchemaCopier(sh).copyRow(src).(row)
+		got := mustSchemaCopy(t, newSchemaCopier(sh), src).(row)
 		require.Equal(t, int32(42), got.M[k], "the ignored pointer is part of Go key identity")
 	})
 	t.Run("concrete map row", func(t *testing.T) {
@@ -202,11 +203,33 @@ func TestSchemaCopierFiltersFieldsWhenPreservingTypes(t *testing.T) {
 		sh, err := schema.NewSchemaHandlerFromStruct(new(row))
 		require.NoError(t, err)
 		src := map[string]payload{"P": {Data: []byte("abc"), Labels: map[string][]byte{"x": []byte("y")}, Ignored: ignored}}
-		got := newSchemaCopier(sh).copyRow(src).(map[string]payload)
+		got := mustSchemaCopy(t, newSchemaCopier(sh), src).(map[string]payload)
 		src["P"].Data[0] = 'z'
 		src["P"].Labels["x"][0] = 0
 		require.Equal(t, []byte("y"), got["P"].Labels["x"])
 		require.Equal(t, []byte("abc"), got["P"].Data)
 		require.Same(t, ignored, got["P"].Ignored)
 	})
+}
+
+func mustSchemaCopy(t *testing.T, sc *schemaCopier, src any) any {
+	t.Helper()
+	got, err := sc.copyRow(new(cycle.Guard), src)
+	require.NoError(t, err)
+	return got
+}
+
+func TestSchemaCopierCycle(t *testing.T) {
+	selfMap := map[string]any{}
+	selfMap["self"] = selfMap
+	// G is a group reached through an interface, and V a VARIANT inside it, which is copied whole.
+	type row struct {
+		G any
+	}
+	pw, _, err := createTestParquetWriter(`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=g, inname=G", "Fields": [{"Tag": "name=v, inname=V, type=VARIANT, repetitiontype=OPTIONAL"}]}]}`, WithNP(1))
+	require.NoError(t, err)
+	_, err = pw.copyRow(row{G: map[string]any{"V": selfMap}})
+	require.ErrorContains(t, err, "encountered a cycle via map[string]interface {}")
+	_, err = pw.copyRow(map[string]any{"G": map[string]any{"V": map[string]any{"k": 1}}})
+	require.NoError(t, err)
 }

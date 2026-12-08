@@ -827,3 +827,48 @@ func TestAnyToVariantEmbeddedContainerWithoutFieldIDs(t *testing.T) {
 		})
 	}
 }
+
+type variantCycleNode struct {
+	Name string
+	Next *variantCycleNode
+}
+
+// TestAnyToVariant_Cycle pins that a value containing itself is reported instead of overflowing the stack.
+func TestAnyToVariant_Cycle(t *testing.T) {
+	selfMap := map[string]any{"name": "root"}
+	selfMap["self"] = selfMap
+	selfSlice := []any{1, nil}
+	selfSlice[1] = selfSlice
+	selfNode := &variantCycleNode{Name: "n"}
+	selfNode.Next = selfNode
+	deep := any("leaf")
+	for range 1500 {
+		deep = map[string]any{"child": deep}
+	}
+
+	for name, tc := range map[string]struct {
+		value   any
+		wantErr string
+	}{
+		"map":         {selfMap, "encountered a cycle via map[string]interface {}"},
+		"slice":       {selfSlice, "encountered a cycle via []interface {}"},
+		"pointer":     {variantCycleNode{Name: "outer", Next: selfNode}, "encountered a cycle via *types.variantCycleNode"},
+		"deep finite": {deep, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := AnyToVariant(tc.value)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+
+	_, err := EncodeGoValueAsVariant(selfSlice)
+	require.ErrorContains(t, err, "encountered a cycle via []interface {}")
+	_, err = EncodeGoValueAsVariantWithMetadata(selfMap, EncodeVariantMetadata([]string{"name", "self"}))
+	require.ErrorContains(t, err, "encountered a cycle via map[string]interface {}")
+	_, err = EncodeGoValueAsVariantWithMetadata(selfSlice, EncodeVariantMetadata(nil))
+	require.ErrorContains(t, err, "encountered a cycle via []interface {}")
+}

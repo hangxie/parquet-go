@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -420,6 +421,58 @@ func TestWrite_CopiesOnlySchemaFields(t *testing.T) {
 			//nolint:staticcheck
 			require.NoError(t, pr.Read(got.Interface()))
 			require.Equal(t, reflect.ValueOf(tc.want).Elem().Interface(), got.Elem().Index(0).Interface())
+		})
+	}
+}
+
+// cyclicTree refers to itself only through an untagged field, which is never written.
+type cyclicTree struct {
+	V      int32 `parquet:"name=v, type=INT32"`
+	Parent *cyclicTree
+}
+
+func TestWrite_CyclicValues(t *testing.T) {
+	type variantRow struct {
+		V any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	selfMap := map[string]any{"k": int64(1)}
+	selfMap["self"] = selfMap
+	for _, copyRows := range []bool{true, false} {
+		t.Run(fmt.Sprintf("copy=%t", copyRows), func(t *testing.T) {
+			t.Run("untagged field", func(t *testing.T) {
+				tree := &cyclicTree{V: 7}
+				tree.Parent = tree
+				pw, buf, err := createTestParquetWriter(new(cyclicTree), WithNP(1), WithRowCopy(copyRows))
+				require.NoError(t, err)
+				require.NoError(t, pw.WriteWithContext(t.Context(), tree))
+				require.NoError(t, pw.WriteStopWithContext(t.Context()))
+
+				type row struct {
+					V int32 `parquet:"name=v, type=INT32"`
+				}
+				pr, pf, err := createTestParquetReader(buf.Bytes(), new(row), reader.WithNP(1))
+				require.NoError(t, err)
+				defer func() { _ = pf.Close() }()
+				got := make([]row, 1)
+				require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+				require.Equal(t, []row{{7}}, got)
+			})
+			t.Run("variant", func(t *testing.T) {
+				pw, _, err := createTestParquetWriter(new(variantRow), WithNP(1), WithRowCopy(copyRows))
+				require.NoError(t, err)
+				err = pw.WriteWithContext(t.Context(), variantRow{V: selfMap})
+				if !copyRows {
+					// Without a copy nothing walks the value until it is marshaled.
+					require.NoError(t, err)
+					require.ErrorContains(t, pw.WriteStopWithContext(t.Context()), "encountered a cycle via map[string]interface {}")
+					return
+				}
+				require.ErrorContains(t, err, "encountered a cycle via map[string]interface {}")
+				require.Empty(t, pw.objs)
+				require.NoError(t, pw.WriteWithContext(t.Context(), variantRow{V: map[string]any{"k": int64(1)}}))
+				require.NoError(t, pw.WriteStopWithContext(t.Context()))
+				require.Equal(t, int64(1), pw.Footer.NumRows)
+			})
 		})
 	}
 }

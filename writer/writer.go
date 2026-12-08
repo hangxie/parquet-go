@@ -9,6 +9,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/bloomfilter"
 	"github.com/hangxie/parquet-go/v3/internal/compress"
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -42,6 +43,7 @@ type ParquetWriter struct {
 	skipRowCopy                   bool  // buffer the caller's rows as they are (default false)
 	copyBySchema                  bool  // rows are marshaled along the schema, so only its fields are copied
 	rowCopier                     *schemaCopier
+	copyGuard                     cycle.Guard // reused by every row copy, which leaves it empty
 	valueOptions                  []types.ValueOption
 	sortingColumns                []*parquet.SortingColumn
 	encryptionConfig              *EncryptionConfig

@@ -3,9 +3,11 @@ package types
 import (
 	"fmt"
 	"reflect"
+
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 )
 
-func collectKeys(v any, keys map[string]struct{}) error {
+func collectKeys(g *cycle.Guard, v any, keys map[string]struct{}) error {
 	switch value := v.(type) {
 	case Variant:
 		if !value.isContainer() {
@@ -27,33 +29,55 @@ func collectKeys(v any, keys map[string]struct{}) error {
 			keys[name] = struct{}{}
 		}
 	case map[string]any:
-		for name, child := range value {
-			keys[name] = struct{}{}
-			if err := collectKeys(child, keys); err != nil {
-				return fmt.Errorf("object field %q: %w", name, err)
-			}
-		}
+		return collectObjectKeys(g, value, keys)
 	case []any:
-		for i, child := range value {
-			if err := collectKeys(child, keys); err != nil {
-				return fmt.Errorf("array element %d: %w", i, err)
-			}
-		}
+		return collectArrayKeys(g, value, keys)
 	default:
 		val := reflect.ValueOf(v)
 		switch val.Kind() {
 		case reflect.Pointer:
 			if !val.IsNil() {
-				return collectKeys(val.Elem().Interface(), keys)
+				if err := g.Enter(val); err != nil {
+					return err
+				}
+				defer g.Leave(val)
+				return collectKeys(g, val.Elem().Interface(), keys)
 			}
 		case reflect.Struct:
-			return collectStructKeys(val, keys)
+			return collectStructKeys(g, val, keys)
 		}
 	}
 	return nil
 }
 
-func collectStructKeys(val reflect.Value, keys map[string]struct{}) error {
+func collectObjectKeys(g *cycle.Guard, obj map[string]any, keys map[string]struct{}) error {
+	if err := g.Enter(reflect.ValueOf(obj)); err != nil {
+		return err
+	}
+	defer g.Leave(reflect.ValueOf(obj))
+	for name, child := range obj {
+		keys[name] = struct{}{}
+		if err := collectKeys(g, child, keys); err != nil {
+			return wrapUnlessCycle(err, "object field %q", name)
+		}
+	}
+	return nil
+}
+
+func collectArrayKeys(g *cycle.Guard, arr []any, keys map[string]struct{}) error {
+	if err := g.Enter(reflect.ValueOf(arr)); err != nil {
+		return err
+	}
+	defer g.Leave(reflect.ValueOf(arr))
+	for i, child := range arr {
+		if err := collectKeys(g, child, keys); err != nil {
+			return wrapUnlessCycle(err, "array element %d", i)
+		}
+	}
+	return nil
+}
+
+func collectStructKeys(g *cycle.Guard, val reflect.Value, keys map[string]struct{}) error {
 	t := val.Type()
 	for i := range val.NumField() {
 		field := t.Field(i)
@@ -61,8 +85,8 @@ func collectStructKeys(val reflect.Value, keys map[string]struct{}) error {
 			continue
 		}
 		keys[field.Name] = struct{}{}
-		if err := collectKeys(val.Field(i).Interface(), keys); err != nil {
-			return fmt.Errorf("struct field %q: %w", field.Name, err)
+		if err := collectKeys(g, val.Field(i).Interface(), keys); err != nil {
+			return wrapUnlessCycle(err, "struct field %q", field.Name)
 		}
 	}
 	return nil

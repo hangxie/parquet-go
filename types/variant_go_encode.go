@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 )
 
 // EncodeGoValueAsVariant encodes a Go value as variant value bytes.
@@ -25,6 +27,10 @@ import (
 //   - []any: variant array (recursively encodes elements)
 //   - json.Number: variant integer or double
 func EncodeGoValueAsVariant(v any) ([]byte, error) {
+	return encodeGoValue(new(cycle.Guard), v)
+}
+
+func encodeGoValue(g *cycle.Guard, v any) ([]byte, error) {
 	if v == nil {
 		return EncodeVariantNull(), nil
 	}
@@ -65,12 +71,15 @@ func EncodeGoValueAsVariant(v any) ([]byte, error) {
 		copy(buf[5:], val)
 		return buf, nil
 	case []any:
-		// Encode each element and wrap as array
+		if err := g.Enter(reflect.ValueOf(val)); err != nil {
+			return nil, err
+		}
+		defer g.Leave(reflect.ValueOf(val))
 		encodedElements := make([][]byte, len(val))
 		for i, elem := range val {
-			encoded, err := EncodeGoValueAsVariant(elem)
+			encoded, err := encodeGoValue(g, elem)
 			if err != nil {
-				return nil, fmt.Errorf("encode array element %d: %w", i, err)
+				return nil, wrapUnlessCycle(err, "encode array element %d", i)
 			}
 			encodedElements[i] = encoded
 		}
@@ -92,7 +101,7 @@ func buildFieldNameToID(metadata []byte, context string) (map[string]int, error)
 	return fieldNameToID, nil
 }
 
-func encodeStructAsVariant(val reflect.Value, metadata []byte) ([]byte, error) {
+func encodeStructAsVariant(g *cycle.Guard, val reflect.Value, metadata []byte) ([]byte, error) {
 	fieldNameToID, err := buildFieldNameToID(metadata, "struct")
 	if err != nil {
 		return nil, fmt.Errorf("build struct field map: %w", err)
@@ -124,9 +133,9 @@ func encodeStructAsVariant(val reflect.Value, metadata []byte) ([]byte, error) {
 			return nil, fmt.Errorf("struct field %q not in metadata dictionary", name)
 		}
 
-		encoded, err := EncodeGoValueAsVariantWithMetadata(val.Field(field.index).Interface(), metadata)
+		encoded, err := encodeWithMetadata(g, val.Field(field.index).Interface(), metadata)
 		if err != nil {
-			return nil, fmt.Errorf("encode struct field %q: %w", name, err)
+			return nil, wrapUnlessCycle(err, "encode struct field %q", name)
 		}
 		fieldIDs = append(fieldIDs, id)
 		values = append(values, encoded)
@@ -134,7 +143,11 @@ func encodeStructAsVariant(val reflect.Value, metadata []byte) ([]byte, error) {
 	return EncodeVariantObject(fieldIDs, values), nil
 }
 
-func encodeMapAsVariant(obj map[string]any, metadata []byte) ([]byte, error) {
+func encodeMapAsVariant(g *cycle.Guard, obj map[string]any, metadata []byte) ([]byte, error) {
+	if err := g.Enter(reflect.ValueOf(obj)); err != nil {
+		return nil, err
+	}
+	defer g.Leave(reflect.ValueOf(obj))
 	fieldNameToID, err := buildFieldNameToID(metadata, "object")
 	if err != nil {
 		return nil, fmt.Errorf("build object field map: %w", err)
@@ -153,9 +166,9 @@ func encodeMapAsVariant(obj map[string]any, metadata []byte) ([]byte, error) {
 		if !exists {
 			return nil, fmt.Errorf("field %q not in metadata dictionary", name)
 		}
-		encoded, err := EncodeGoValueAsVariantWithMetadata(obj[name], metadata)
+		encoded, err := encodeWithMetadata(g, obj[name], metadata)
 		if err != nil {
-			return nil, fmt.Errorf("encode object field %q: %w", name, err)
+			return nil, wrapUnlessCycle(err, "encode object field %q", name)
 		}
 		fieldIDs = append(fieldIDs, id)
 		values = append(values, encoded)
@@ -164,12 +177,16 @@ func encodeMapAsVariant(obj map[string]any, metadata []byte) ([]byte, error) {
 	return EncodeVariantObject(fieldIDs, values), nil
 }
 
-func encodeSliceAsVariant(arr []any, metadata []byte) ([]byte, error) {
+func encodeSliceAsVariant(g *cycle.Guard, arr []any, metadata []byte) ([]byte, error) {
+	if err := g.Enter(reflect.ValueOf(arr)); err != nil {
+		return nil, err
+	}
+	defer g.Leave(reflect.ValueOf(arr))
 	encodedElements := make([][]byte, len(arr))
 	for i, elem := range arr {
-		encoded, err := EncodeGoValueAsVariantWithMetadata(elem, metadata)
+		encoded, err := encodeWithMetadata(g, elem, metadata)
 		if err != nil {
-			return nil, fmt.Errorf("encode array element %d: %w", i, err)
+			return nil, wrapUnlessCycle(err, "encode array element %d", i)
 		}
 		encodedElements[i] = encoded
 	}
@@ -177,7 +194,7 @@ func encodeSliceAsVariant(arr []any, metadata []byte) ([]byte, error) {
 }
 
 // encodeEmbeddedVariant rewrites container field IDs against the enclosing dictionary.
-func encodeEmbeddedVariant(v Variant, metadata []byte) ([]byte, error) {
+func encodeEmbeddedVariant(g *cycle.Guard, v Variant, metadata []byte) ([]byte, error) {
 	if len(v.Value) == 0 {
 		return EncodeVariantNull(), nil
 	}
@@ -192,40 +209,52 @@ func encodeEmbeddedVariant(v Variant, metadata []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode embedded variant value: %w", err)
 	}
-	return EncodeGoValueAsVariantWithMetadata(value, metadata)
+	return encodeWithMetadata(g, value, metadata)
 }
 
 // EncodeGoValueAsVariantWithMetadata encodes a Go value as variant value bytes,
 // using the provided metadata for field ID lookup in objects.
 // This handles map[string]any by looking up field names in the metadata dictionary.
 func EncodeGoValueAsVariantWithMetadata(v any, metadata []byte) ([]byte, error) {
+	return encodeWithMetadata(new(cycle.Guard), v, metadata)
+}
+
+func encodeWithMetadata(g *cycle.Guard, v any, metadata []byte) ([]byte, error) {
 	if v == nil {
 		return EncodeVariantNull(), nil
 	}
 
 	if variant, ok := v.(Variant); ok {
-		return encodeEmbeddedVariant(variant, metadata)
+		return encodeEmbeddedVariant(g, variant, metadata)
 	}
 	if ptr, ok := v.(*Variant); ok {
 		if ptr == nil {
 			return EncodeVariantNull(), nil
 		}
-		return encodeEmbeddedVariant(*ptr, metadata)
+		return encodeEmbeddedVariant(g, *ptr, metadata)
 	}
 
 	if obj, ok := v.(map[string]any); ok {
-		return encodeMapAsVariant(obj, metadata)
+		return encodeMapAsVariant(g, obj, metadata)
 	}
 	if arr, ok := v.([]any); ok {
-		return encodeSliceAsVariant(arr, metadata)
+		return encodeSliceAsVariant(g, arr, metadata)
 	}
 
 	val := reflect.ValueOf(v)
 	if val.Kind() == reflect.Struct {
-		return encodeStructAsVariant(val, metadata)
+		return encodeStructAsVariant(g, val, metadata)
 	}
 
-	return EncodeGoValueAsVariant(v)
+	return encodeGoValue(g, v)
+}
+
+// wrapUnlessCycle adds context to err, except to a cycle error, which would otherwise gain a prefix per level.
+func wrapUnlessCycle(err error, format string, args ...any) error {
+	if cycle.IsCycle(err) {
+		return err
+	}
+	return fmt.Errorf(format+": %w", append(args, err)...)
 }
 
 // AnyToVariant encodes a Go value, building a dictionary from object keys and exported struct field names.
@@ -251,7 +280,7 @@ func AnyToVariant(v any) (Variant, error) {
 
 	// 1. Collect all keys for metadata
 	keys := make(map[string]struct{})
-	if err := collectKeys(v, keys); err != nil {
+	if err := collectKeys(new(cycle.Guard), v, keys); err != nil {
 		return Variant{}, fmt.Errorf("build variant dictionary: %w", err)
 	}
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/apache/thrift/lib/go/thrift"
 
-	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
 	"github.com/hangxie/parquet-go/v3/parquet"
@@ -175,11 +174,13 @@ func (pw *ParquetWriter) bufferRow(ctx context.Context, src any, shared bool) er
 		src = val.Interface()
 	}
 	if shared && !pw.skipRowCopy {
-		src = pw.copyRow(src)
+		if src, err = pw.copyRow(src); err != nil {
+			return fmt.Errorf("copy row: %w", err)
+		}
 	}
 
 	if pw.checkSizeCritical <= ln {
-		pw.objSize = (pw.objSize+common.SizeOf(val))/2 + 1
+		pw.objSize = (pw.objSize+pw.rowSize(val))/2 + 1
 	}
 	pw.objsSize += pw.objSize
 	pw.objs = append(pw.objs, src)

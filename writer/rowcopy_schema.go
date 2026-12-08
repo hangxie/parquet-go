@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
@@ -43,18 +44,20 @@ func (sc *schemaCopier) preservingTypes() *schemaCopier {
 	return sc.fixed
 }
 
-func (sc *schemaCopier) copyRow(src any) any {
+func (sc *schemaCopier) copyRow(g *cycle.Guard, src any) (any, error) {
 	if src == nil {
-		return nil
+		return nil, nil
 	}
 	v := reflect.ValueOf(src)
 	c := sc.plan(v.Type(), sc.sh.PathMap)
 	if c == nil {
-		return src
+		return src, nil
 	}
 	out := reflect.New(sc.bufferType(v.Type(), sc.sh.PathMap)).Elem()
-	c(out, v)
-	return out.Interface()
+	if err := c(g, out, v); err != nil {
+		return nil, err
+	}
+	return out.Interface(), nil
 }
 
 // plan returns the copier for a value of type t written at pm; nil means it needs no copy.
@@ -65,7 +68,7 @@ func (sc *schemaCopier) plan(t reflect.Type, pm *schema.PathMapType) copier {
 	}
 	if c, ok := sc.building[key]; ok {
 		// A recursive type reaches itself through a pointer, slice or map, so its plan is never nil.
-		return func(dst, src reflect.Value) { (*c)(dst, src) }
+		return func(g *cycle.Guard, dst, src reflect.Value) error { return (*c)(g, dst, src) }
 	}
 	c := new(copier)
 	sc.building[key] = c
@@ -141,7 +144,10 @@ func (sc *schemaCopier) leafCopier(t reflect.Type, pm *schema.PathMapType, se *p
 		case reflect.Slice:
 			if t.Elem().Kind() == reflect.Uint8 {
 				sc.bufferTypes[schemaPlanKey{t, pm}] = reflect.TypeFor[string]()
-				return func(dst, src reflect.Value) { dst.SetString(string(src.Bytes())) }
+				return func(_ *cycle.Guard, dst, src reflect.Value) error {
+					dst.SetString(string(src.Bytes()))
+					return nil
+				}
 			}
 			if se.GetRepetitionType() == parquet.FieldRepetitionType_REPEATED {
 				out, elem := sc.containerPlan(t, pm, pm)
@@ -190,20 +196,23 @@ func (sc *schemaCopier) interfaceCopier(t reflect.Type, pm *schema.PathMapType) 
 		// A projected struct or string loses the methods required by the interface.
 		sc = sc.preservingTypes()
 	}
-	return func(dst, src reflect.Value) {
+	return func(g *cycle.Guard, dst, src reflect.Value) error {
 		if src.IsNil() {
 			dst.SetZero()
-			return
+			return nil
 		}
 		inner := sc.plan(src.Elem().Type(), pm)
 		if inner == nil {
 			dst.Set(src)
-			return
+			return nil
 		}
 		out := sc.bufferType(src.Elem().Type(), pm)
 		held := reflect.New(out).Elem()
-		inner(held, src.Elem())
+		if err := inner(g, held, src.Elem()); err != nil {
+			return err
+		}
 		dst.Set(held)
+		return nil
 	}
 }
 
@@ -230,25 +239,29 @@ func (sc *schemaCopier) structCopier(t reflect.Type, pm *schema.PathMapType) cop
 			shape[j] = reflect.StructField{Name: sf.Name, Type: sc.bufferType(sf.Type, pm.Children[sf.Name])}
 		}
 		sc.bufferTypes[schemaPlanKey{t, pm}] = reflect.StructOf(shape)
-		return func(dst, src reflect.Value) {
+		return func(g *cycle.Guard, dst, src reflect.Value) error {
 			for j, f := range fields {
 				if f.copy == nil {
 					dst.Field(j).Set(src.Field(f.index))
-				} else {
-					f.copy(dst.Field(j), src.Field(f.index))
+				} else if err := f.copy(g, dst.Field(j), src.Field(f.index)); err != nil {
+					return err
 				}
 			}
+			return nil
 		}
 	}
 	fields = slices.DeleteFunc(fields, func(f field) bool { return f.copy == nil })
 	if len(fields) == 0 {
 		return nil
 	}
-	return func(dst, src reflect.Value) {
+	return func(g *cycle.Guard, dst, src reflect.Value) error {
 		dst.Set(src)
 		for _, f := range fields {
-			f.copy(dst.Field(f.index), src.Field(f.index))
+			if err := f.copy(g, dst.Field(f.index), src.Field(f.index)); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
 }
 
@@ -258,10 +271,10 @@ func (sc *schemaCopier) mapStructCopier(t reflect.Type, pm *schema.PathMapType) 
 	if t.Elem().Kind() != reflect.Interface {
 		sc = sc.preservingTypes()
 	}
-	return func(dst, src reflect.Value) {
+	return func(g *cycle.Guard, dst, src reflect.Value) error {
 		if src.IsNil() {
 			dst.SetZero()
-			return
+			return nil
 		}
 		out := reflect.MakeMapWithSize(t, len(pm.Children))
 		iter := src.MapRange()
@@ -273,23 +286,27 @@ func (sc *schemaCopier) mapStructCopier(t reflect.Type, pm *schema.PathMapType) 
 			v := iter.Value()
 			if c := sc.plan(t.Elem(), child); c != nil {
 				held := reflect.New(t.Elem()).Elem()
-				c(held, v)
+				if err := c(g, held, v); err != nil {
+					return err
+				}
 				v = held
 			}
 			out.SetMapIndex(iter.Key(), v)
 		}
 		dst.Set(out)
+		return nil
 	}
 }
 
 // copyRow copies src for buffering, along the schema when marshal.Marshal will write it.
-func (pw *ParquetWriter) copyRow(src any) any {
+func (pw *ParquetWriter) copyRow(src any) (any, error) {
+	// Every copier leaves the guard as it found it, even on error, so one guard serves every row.
 	if !pw.copyBySchema || pw.SchemaHandler == nil || pw.SchemaHandler.PathMap == nil {
-		return copyRow(src)
+		return copyRowWith(&pw.copyGuard, src)
 	}
 	// The schema handler is exported and may be replaced, so plans follow the current one.
 	if pw.rowCopier == nil || pw.rowCopier.sh != pw.SchemaHandler {
 		pw.rowCopier = newSchemaCopier(pw.SchemaHandler)
 	}
-	return pw.rowCopier.copyRow(src)
+	return pw.rowCopier.copyRow(&pw.copyGuard, src)
 }

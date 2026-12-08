@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/hangxie/parquet-go/v3/internal/cycle"
 )
 
 func TestMergeVariantWithTypedValue_BothNull(t *testing.T) {
@@ -279,7 +281,7 @@ func TestCollectKeys_PointerField(t *testing.T) {
 	}
 	p := &Inner{Value: "world"}
 	keys := make(map[string]struct{})
-	require.NoError(t, collectKeys(p, keys))
+	require.NoError(t, collectKeys(new(cycle.Guard), p, keys))
 	require.Contains(t, keys, "Value")
 }
 
@@ -320,7 +322,7 @@ func TestCollectKeysEmbeddedContainers(t *testing.T) {
 		{"scalar without metadata", Variant{nil, EncodeVariantString("ok")}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := collectKeys(tc.value, map[string]struct{}{})
+			err := collectKeys(new(cycle.Guard), tc.value, map[string]struct{}{})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
