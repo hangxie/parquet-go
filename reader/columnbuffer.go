@@ -115,7 +115,8 @@ func newColumnBuffer(pFile source.ParquetFileReader, footer *parquet.FileMetaDat
 	var schemaErr error
 	if standalone {
 		schemaErr = res.validateStandaloneColumn()
-	} else {
+	} else if len(footer.GetRowGroups()) > 0 {
+		// As in the standalone check, a file without row groups has no data to misread.
 		schemaErr = mapping.validate(schemaHandler, fileSchema, pathStr, caseInsensitive)
 	}
 	if schemaErr != nil {

@@ -73,24 +73,32 @@ func TestReaderColumnSchemaMismatch(t *testing.T) {
 			t.Run(fmt.Sprintf("%d-rows/%s", count, tc.name), func(t *testing.T) {
 				f := buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes())
 				t.Cleanup(func() { require.NoError(t, f.Close()) })
-				pr, err := NewParquetReaderWithContext(ctx, f, tc.obj)
-				require.ErrorContains(t, err, tc.column)
-				require.ErrorContains(t, err, tc.mismatch)
-				require.NotContains(t, err.Error(), common.ParGoPathDelimiter)
-				require.Nil(t, pr.SchemaHandler)
 				var sh *schema.SchemaHandler
+				var err error
 				if js, ok := tc.obj.(string); ok {
 					sh, err = schema.NewSchemaHandlerFromJSON(js)
 				} else {
 					sh, err = schema.NewSchemaHandlerFromStruct(tc.obj)
 				}
 				require.NoError(t, err)
-				cb, err := NewColumnBuffer(f, pr.Footer, sh, sh.ValueColumns[0], nil)
+				pr, err := NewParquetReaderWithContext(ctx, f, tc.obj)
 				if count == 0 {
+					// A file without row groups has no data to misread, so it opens and reads no rows, as in v3.13.2.
+					require.NoError(t, err)
+					rows, err := pr.ReadByNumberWithContext(ctx, 1)
+					require.NoError(t, err)
+					require.Empty(t, rows)
+					require.NoError(t, pr.ReadStopWithContext(ctx))
+					cb, err := NewColumnBuffer(f, pr.Footer, sh, sh.ValueColumns[0], nil)
 					require.NoError(t, err)
 					require.NoError(t, cb.PFile.Close())
 					return
 				}
+				require.ErrorContains(t, err, tc.column)
+				require.ErrorContains(t, err, tc.mismatch)
+				require.NotContains(t, err.Error(), common.ParGoPathDelimiter)
+				require.Nil(t, pr.SchemaHandler)
+				_, err = NewColumnBuffer(f, pr.Footer, sh, sh.ValueColumns[0], nil)
 				require.ErrorContains(t, err, tc.column)
 				require.ErrorContains(t, err, tc.mismatch)
 			})
