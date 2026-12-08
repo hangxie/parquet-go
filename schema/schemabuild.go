@@ -13,6 +13,9 @@ import (
 type Item struct {
 	GoType reflect.Type
 	Info   *common.Tag
+
+	// enclosing lists the struct types around this item, so a type that contains itself is caught.
+	enclosing []reflect.Type
 }
 
 func NewItem() *Item {
@@ -64,6 +67,7 @@ func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 			newItem := NewItem()
 			newItem.Info = item.Info
 			newItem.GoType = item.GoType.Elem()
+			newItem.enclosing = item.enclosing
 			stack = append(stack, newItem)
 
 		} else if item.GoType.Kind() == reflect.Map {

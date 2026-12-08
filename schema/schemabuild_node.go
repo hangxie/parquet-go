@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/parquet"
@@ -110,6 +111,10 @@ func createVariantSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.
 }
 
 func createStructSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.SchemaElement, infos *[]*common.Tag) error {
+	if slices.Contains(item.enclosing, item.GoType) {
+		return fmt.Errorf("recursive type %v", item.GoType)
+	}
+	enclosing := append(item.enclosing[:len(item.enclosing):len(item.enclosing)], item.GoType)
 	schema := parquet.NewSchemaElement()
 	schema.Name = item.Info.InName
 	schema.RepetitionType = &item.Info.RepetitionType
@@ -139,6 +144,7 @@ func createStructSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.S
 		}
 		newItem.Info.InName = f.Name
 		newItem.GoType = f.Type
+		newItem.enclosing = enclosing
 		if f.Type.Kind() == reflect.Pointer {
 			newItem.GoType = f.Type.Elem()
 			newItem.Info.RepetitionType = parquet.FieldRepetitionType_OPTIONAL
@@ -178,6 +184,7 @@ func createListSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.Sch
 	newItem.Info.InName = "Element"
 	newItem.Info.ExName = "element"
 	newItem.GoType = item.GoType.Elem()
+	newItem.enclosing = item.enclosing
 	if newItem.GoType.Kind() == reflect.Pointer {
 		newItem.Info.RepetitionType = parquet.FieldRepetitionType_OPTIONAL
 		newItem.GoType = item.GoType.Elem().Elem()
@@ -218,6 +225,7 @@ func createMapSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.Sche
 	newItem := NewItem()
 	newItem.Info = common.GetValueTagMap(item.Info)
 	newItem.GoType = item.GoType.Elem()
+	newItem.enclosing = item.enclosing
 	if newItem.GoType.Kind() == reflect.Pointer {
 		newItem.Info.RepetitionType = parquet.FieldRepetitionType_OPTIONAL
 		newItem.GoType = item.GoType.Elem().Elem()
@@ -229,6 +237,7 @@ func createMapSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.Sche
 	newItem = NewItem()
 	newItem.Info = common.GetKeyTagMap(item.Info)
 	newItem.GoType = item.GoType.Key()
+	newItem.enclosing = item.enclosing
 	newItem.Info.RepetitionType = parquet.FieldRepetitionType_REQUIRED
 	*stack = append(*stack, newItem)
 }

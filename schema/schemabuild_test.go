@@ -463,6 +463,73 @@ func TestNewSchemaHandlerFromStruct_SelfPointer(t *testing.T) {
 	}
 }
 
+type (
+	recursivePointer struct {
+		Value int32             `parquet:"name=value, type=INT32"`
+		Next  *recursivePointer `parquet:"name=next"`
+	}
+	recursiveList struct {
+		Children []recursiveList `parquet:"name=children, type=LIST"`
+	}
+	recursiveRepeated struct {
+		Children []recursiveRepeated `parquet:"name=children, repetitiontype=REPEATED"`
+	}
+	recursiveMap struct {
+		Children map[string]recursiveMap `parquet:"name=children, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8"`
+	}
+	recursiveOuter struct {
+		Inner recursiveInner `parquet:"name=inner"`
+	}
+	recursiveInner struct {
+		Outer *recursiveOuter `parquet:"name=outer"`
+	}
+	// untaggedRecursion refers back to itself only through a field the schema leaves out.
+	untaggedRecursion struct {
+		Value  int32 `parquet:"name=value, type=INT32"`
+		Parent *untaggedRecursion
+	}
+	repeatedSibling struct {
+		Value int32 `parquet:"name=value, type=INT32"`
+	}
+)
+
+// TestNewSchemaHandlerFromStruct_RecursiveType pins that a struct type containing itself is reported instead of expanded forever.
+func TestNewSchemaHandlerFromStruct_RecursiveType(t *testing.T) {
+	for name, tc := range map[string]struct {
+		obj     any
+		wantErr string
+	}{
+		"pointer":         {new(recursivePointer), "recursive type schema.recursivePointer"},
+		"list element":    {new(recursiveList), "recursive type schema.recursiveList"},
+		"repeated":        {new(recursiveRepeated), "recursive type schema.recursiveRepeated"},
+		"map value":       {new(recursiveMap), "recursive type schema.recursiveMap"},
+		"through another": {new(recursiveOuter), "recursive type schema.recursiveOuter"},
+		"untagged field":  {new(untaggedRecursion), ""},
+		"same type twice": {new(struct {
+			A repeatedSibling  `parquet:"name=a"`
+			B *repeatedSibling `parquet:"name=b"`
+		}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := NewSchemaHandlerFromStruct(tc.obj)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if tc.wantErr == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("schema construction did not return")
+			}
+		})
+	}
+}
+
 // TestNewSchemaHandlerFromStruct_PlatformSizedIntegers pins that int, uint and uintptr build a column wherever another integer kind would.
 func TestNewSchemaHandlerFromStruct_PlatformSizedIntegers(t *testing.T) {
 	type count int

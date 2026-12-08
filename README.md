@@ -267,6 +267,8 @@ type Student struct {
 }
 ```
 
+Fields without a `parquet` tag are not written. A struct that contains itself through tagged fields, directly or through a pointer, LIST, MAP or another struct, makes the writer or reader constructor return an error naming the type, since its schema would never end. Through v3.16.0 the constructor hung. A struct that refers to itself only through untagged fields, such as a `Parent *Node` without a tag, is fine.
+
 ### JSON Schema
 
 ```go
