@@ -2,6 +2,7 @@ package gcs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -31,11 +32,11 @@ func NewGcsFileReader(ctx context.Context, projectID, bucketName, name string, g
 
 	r, err := NewGcsFileReaderWithClient(ctx, client, projectID, bucketName, name, generation)
 	if err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("new gcs reader with client: %w", err)
 	}
 
-	// Set externalClient to false so we close it when calling `Close`.
-	r.externalClient = false
+	r.ownClient()
 
 	return r, nil
 }
@@ -52,13 +53,12 @@ func NewGcsFileReaderWithClient(ctx context.Context, client *storage.Client, pro
 
 	return &gcsReader{
 		gcsFile: gcsFile{
-			projectID:      projectID,
-			bucketName:     bucketName,
-			filePath:       name,
-			gcsClient:      client,
-			object:         obj,
-			ctx:            ctx,
-			externalClient: true,
+			projectID:  projectID,
+			bucketName: bucketName,
+			filePath:   name,
+			gcsClient:  client,
+			object:     obj,
+			ctx:        ctx,
 		},
 		gcsReader:  reader,
 		generation: generation,
@@ -74,17 +74,21 @@ func (g *gcsReader) Open(name string) (source.ParquetFileReader, error) {
 }
 
 func (g *gcsReader) OpenContext(ctx context.Context, name string) (source.ParquetFileReader, error) {
-	if g.gcsClient == nil {
-		r, err := NewGcsFileReader(ctx, g.projectID, g.bucketName, name, -1)
+	if g.gcsClient == nil && g.ctx != nil {
+		reopened, err := NewGcsFileReader(ctx, g.projectID, g.bucketName, name, -1)
 		if err != nil {
 			return nil, fmt.Errorf("open gcs reader: %w", err)
 		}
-		return r, nil
+		return reopened, nil
+	}
+	if g.gcsClient == nil {
+		return nil, errors.New("open gcs reader: uninitialized reader")
 	}
 	r, err := NewGcsFileReaderWithClient(ctx, g.gcsClient, g.projectID, g.bucketName, name, -1)
 	if err != nil {
 		return nil, fmt.Errorf("open gcs reader with client: %w", err)
 	}
+	r.retainClient(&g.gcsFile)
 	return r, nil
 }
 
@@ -94,25 +98,23 @@ func (g gcsReader) Clone() (source.ParquetFileReader, error) {
 }
 
 func (g gcsReader) CloneContext(ctx context.Context) (source.ParquetFileReader, error) {
+	if g.gcsClient == nil {
+		return nil, errors.New("clone gcs reader: uninitialized reader")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("create new reader: %w", err)
 	}
 	reader := gcsobj.NewReaderWithSize(ctx, g.object, g.size)
 
-	return &gcsReader{
-		gcsFile: gcsFile{
-			projectID:      g.projectID,
-			bucketName:     g.bucketName,
-			filePath:       g.filePath,
-			gcsClient:      g.gcsClient,
-			object:         g.object,
-			ctx:            ctx,
-			externalClient: g.externalClient,
-		},
+	clone := &gcsReader{
+		gcsFile:    g.gcsFile,
 		gcsReader:  reader,
 		generation: g.generation,
 		size:       g.size,
-	}, nil
+	}
+	clone.ctx = ctx
+	clone.retainClient(&g.gcsFile)
+	return clone, nil
 }
 
 // Seek implements io.Seeker.
@@ -160,16 +162,9 @@ func (g *gcsReader) ReadContext(ctx context.Context, b []byte) (int, error) {
 
 // Close implements io.Closer.
 func (g *gcsReader) Close() error {
-	if !g.externalClient && g.gcsClient != nil {
-		if err := g.gcsClient.Close(); err != nil {
-			return fmt.Errorf("close GCS client: %w", err)
-		}
-
-		g.gcsClient = nil
-	}
-
+	var err error
 	if g.gcsReader != nil {
-		return g.gcsReader.Close()
+		err = g.gcsReader.Close()
 	}
-	return nil
+	return errors.Join(err, g.closeClient())
 }

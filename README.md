@@ -925,7 +925,7 @@ Supported sources:
 - Local filesystem
 - HDFS (column readers open independent streams on demand, with a configurable limit)
 - S3 (AWS SDK v2)
-- Google Cloud Storage
+- [Google Cloud Storage](source/README.md#google-cloud-storage) (readers and writers can close independently of handles they create)
 - Azure Blob Storage
 - [HTTP](source/README.md#http) (read-only)
 - Memory buffer

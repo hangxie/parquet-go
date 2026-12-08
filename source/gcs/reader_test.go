@@ -3,6 +3,8 @@ package gcs
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,15 +57,48 @@ func TestGcsReader_Close(t *testing.T) {
 		require.NoError(t, err)
 
 		reader, err := NewGcsFileReaderWithClient(ctx, client, gcsProjectID, gcsBucket, gcsObjectName, gcsObjectVersion)
-		reader.externalClient = false
 		require.NoError(t, err)
-
-		_, err = reader.Open(gcsObjectName)
+		reader.ownClient()
+		opened, err := reader.Open(gcsObjectName)
 		require.NoError(t, err)
-
-		err = reader.Close()
+		clone, err := opened.Clone()
 		require.NoError(t, err)
+		require.EqualValues(t, 3, reader.clientRefs.Load())
+		require.NoError(t, opened.Close())
+		require.NoError(t, opened.Close())
+		require.EqualValues(t, 2, reader.clientRefs.Load())
+		require.NoError(t, reader.Close())
+		buf := make([]byte, 4)
+		_, err = io.ReadFull(clone, buf)
+		require.NoError(t, err)
+		require.Equal(t, common.MagicBytes, string(buf))
+		require.NoError(t, clone.Close())
+		require.Zero(t, reader.clientRefs.Load())
 	})
+}
+
+func TestNewGcsFileReader(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/storage/v1/b/test-bucket/o/file" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"bucket":"test-bucket","name":"file","size":"0"}`)
+	}))
+	defer server.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	reader, err := NewGcsFileReader(t.Context(), "", "test-bucket", "file", -1)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	_, err = reader.Clone()
+	require.ErrorContains(t, err, "uninitialized")
+	missing, err := reader.Open("missing")
+	require.ErrorIs(t, err, storage.ErrObjectNotExist)
+	require.Nil(t, missing)
+	reopened, err := reader.Open("file")
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
 }
 
 func TestNewGcsFileReaderCanceledContext(t *testing.T) {
@@ -79,7 +114,7 @@ func TestGcsReader_Open(t *testing.T) {
 	t.Run("internal-client", func(t *testing.T) {
 		reader := &gcsReader{}
 		_, err := reader.Open(gcsObjectName)
-		require.NotNil(t, err)
+		require.ErrorContains(t, err, "uninitialized")
 	})
 
 	t.Run("anonymous-access", func(t *testing.T) {
@@ -193,10 +228,9 @@ func TestGcsReader_Clone(t *testing.T) {
 
 		reader := gcsReader{
 			gcsFile: gcsFile{
-				ctx:            ctx,
-				gcsClient:      client,
-				object:         client.Bucket(gcsBucket).Object(gcsObjectName),
-				externalClient: true,
+				ctx:       ctx,
+				gcsClient: client,
+				object:    client.Bucket(gcsBucket).Object(gcsObjectName),
 			},
 		}
 

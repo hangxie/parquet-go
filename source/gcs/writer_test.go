@@ -172,11 +172,11 @@ func TestGcsWriterClose(t *testing.T) {
 
 		writer := &gcsFileWriter{
 			gcsFile: gcsFile{
-				gcsClient:      client,
-				externalClient: false,
+				gcsClient: client,
 			},
 		}
 
+		writer.ownClient()
 		err = writer.Close()
 		require.NoError(t, err)
 		require.Nil(t, writer.gcsClient)
@@ -191,8 +191,7 @@ func TestGcsWriterClose(t *testing.T) {
 
 		writer := &gcsFileWriter{
 			gcsFile: gcsFile{
-				gcsClient:      client,
-				externalClient: true,
+				gcsClient: client,
 			},
 			gcsWriter: client.Bucket("test-bucket").Object("test.parquet").NewWriter(ctx),
 		}
@@ -207,8 +206,7 @@ func TestGcsWriterClose(t *testing.T) {
 
 		writer := &gcsFileWriter{
 			gcsFile: gcsFile{
-				gcsClient:      client,
-				externalClient: true,
+				gcsClient: client,
 			},
 			gcsWriter: client.Bucket("test-bucket").Object("test.parquet").NewWriter(context.Background()),
 		}
@@ -274,7 +272,7 @@ func TestNewGcsFileWriterWithClient(t *testing.T) {
 
 		writer, err := NewGcsFileWriterWithClient(ctx, client, "test-project", "test-bucket", "test.parquet")
 		require.NoError(t, err)
-		require.True(t, writer.externalClient)
+		require.Nil(t, writer.clientRefs)
 		require.Equal(t, "test-project", writer.projectID)
 		require.Equal(t, "test-bucket", writer.bucketName)
 		require.Equal(t, "test.parquet", writer.filePath)
@@ -314,7 +312,7 @@ func TestNewGcsFileWriterWithClient(t *testing.T) {
 
 		writer, err := NewGcsFileWriterWithClient(ctx, client, "test-project", "test-bucket", "test.parquet")
 		require.NoError(t, err)
-		writer.externalClient = false
+		writer.ownClient()
 
 		_, err = writer.Write([]byte("PAR1-owned"))
 		require.NoError(t, err)
@@ -353,13 +351,35 @@ func TestNewGcsFileWriter(t *testing.T) {
 	t.Run("owned_client_write_then_close", func(t *testing.T) {
 		writer, err := NewGcsFileWriter(context.Background(), "test-project", "test-bucket", "test.parquet")
 		require.NoError(t, err)
-		require.False(t, writer.externalClient)
+		require.NotNil(t, writer.clientRefs)
 
 		_, err = writer.Write([]byte("PAR1"))
 		require.NoError(t, err)
 		require.NoError(t, writer.Close())
 		require.Nil(t, writer.gcsClient)
 		require.Equal(t, int32(1), uploads.Load())
+	})
+
+	t.Run("child_outlives_parent", func(t *testing.T) {
+		parent, err := NewGcsFileWriter(t.Context(), "", "test-bucket", "parent")
+		require.NoError(t, err)
+		child, err := parent.Create("child")
+		require.NoError(t, err)
+		require.EqualValues(t, 2, parent.clientRefs.Load())
+		require.NoError(t, parent.Close())
+		require.EqualValues(t, 1, parent.clientRefs.Load())
+		_, err = child.Write([]byte("data"))
+		require.NoError(t, err)
+		require.NoError(t, child.Close())
+		require.Zero(t, parent.clientRefs.Load())
+		reopened, err := parent.Create("reopened")
+		require.NoError(t, err)
+		require.NoError(t, reopened.Close())
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		reopened, err = parent.CreateContext(canceled, "canceled")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, reopened)
 	})
 
 	t.Run("canceled_context", func(t *testing.T) {

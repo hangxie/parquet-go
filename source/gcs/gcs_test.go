@@ -27,24 +27,21 @@ func TestMain(m *testing.M) {
 func TestGcsFile_Fields(t *testing.T) {
 	ctx := context.Background()
 	f := &gcsFile{
-		projectID:      "my-project",
-		bucketName:     "my-bucket",
-		filePath:       "data/file.parquet",
-		externalClient: true,
-		ctx:            ctx,
+		projectID:  "my-project",
+		bucketName: "my-bucket",
+		filePath:   "data/file.parquet",
+		ctx:        ctx,
 	}
 	require.Equal(t, "my-project", f.projectID)
 	require.Equal(t, "my-bucket", f.bucketName)
 	require.Equal(t, "data/file.parquet", f.filePath)
-	require.True(t, f.externalClient)
+	require.Nil(t, f.clientRefs)
 }
 
 func TestGcsReader_Close_NilClientExternalClient(t *testing.T) {
-	// When externalClient=true and gcsClient=nil, Close should be a no-op on the client.
 	r := &gcsReader{
 		gcsFile: gcsFile{
-			externalClient: true,
-			gcsClient:      nil,
+			gcsClient: nil,
 		},
 	}
 	// gcsReader is nil, so Close should return nil.
@@ -53,11 +50,9 @@ func TestGcsReader_Close_NilClientExternalClient(t *testing.T) {
 }
 
 func TestGcsFileWriter_Close_NilClientExternalClient(t *testing.T) {
-	// When externalClient=true, the client is not closed on Close().
 	w := &gcsFileWriter{
 		gcsFile: gcsFile{
-			externalClient: true,
-			gcsClient:      nil,
+			gcsClient: nil,
 		},
 		gcsWriter: nil,
 	}
