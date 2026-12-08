@@ -3,6 +3,7 @@ package types
 import (
 	"math"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,10 +38,10 @@ func TestGoInteger(t *testing.T) {
 		{name: "named uint16", value: kindUint16(65535), u: 65535, unsigned: true, kind: reflect.Uint16, ok: true},
 		{name: "uint32", value: uint32(math.MaxUint32), u: math.MaxUint32, unsigned: true, kind: reflect.Uint32, ok: true},
 		{name: "uint64", value: uint64(math.MaxUint64), u: math.MaxUint64, unsigned: true, kind: reflect.Uint64, ok: true},
-		{name: "int is platform sized", value: int(7), kind: reflect.Int},
-		{name: "named int is platform sized", value: kindInt(7), kind: reflect.Int},
-		{name: "uint is platform sized", value: uint(7), kind: reflect.Uint},
-		{name: "uintptr is platform sized", value: uintptr(7), kind: reflect.Uintptr},
+		{name: "int", value: int(-7), i: -7, kind: reflect.Int, ok: true},
+		{name: "named int", value: kindInt(7), i: 7, kind: reflect.Int, ok: true},
+		{name: "uint", value: uint(math.MaxUint), u: math.MaxUint, unsigned: true, kind: reflect.Uint, ok: true},
+		{name: "uintptr", value: uintptr(7), u: 7, unsigned: true, kind: reflect.Uintptr, ok: true},
 		{name: "string", value: "7", kind: reflect.String},
 		{name: "nil", value: nil, kind: reflect.Invalid},
 	}
@@ -175,7 +176,8 @@ func TestColumnInteger(t *testing.T) {
 			name: "uint32 at DATE over UINT_32", value: uint32(math.MaxUint32), pT: int32T, cT: ct(parquet.ConvertedType_UINT_32), lT: dateLT, physical: int32(-1), replaced: true,
 			errMsg: "INT32: value cannot be rendered: value 4294967295 is out of range",
 		},
-		{name: "int is not an integer the column takes", value: kindInt(5), pT: int32T, physical: kindInt(5)},
+		{name: "named int at INT32", value: kindInt(5), pT: int32T, physical: int32(5), replaced: true, exact: true},
+		{name: "uint at UINT_32", value: uint(math.MaxUint32), pT: int32T, cT: ct(parquet.ConvertedType_UINT_32), physical: int32(-1), replaced: true},
 		{name: "string at INT32", value: "5", pT: int32T, physical: "5"},
 		{name: "int16 at BYTE_ARRAY", value: kindInt16(5), pT: byteArrayT, physical: kindInt16(5)},
 		{name: "no physical type", value: kindInt16(5), physical: kindInt16(5)},
@@ -247,10 +249,13 @@ func TestInterfaceToParquetTypeWithLogical(t *testing.T) {
 		{name: "int32 at DATE over INT_8", value: int32(200), pT: int32T, cT: ct(parquet.ConvertedType_INT_8), lT: dateLT, expected: int32(200)},
 		{name: "uint32 at DATE over UINT_32", value: uint32(math.MaxUint32), pT: int32T, cT: ct(parquet.ConvertedType_UINT_32), lT: dateLT, errMsg: "INT32 value 4294967295 is out of range"},
 		{name: "narrow annotation on INT64 is not the column's range", value: int64(1000), pT: int64T, cT: ct(parquet.ConvertedType_INT_8), expected: int64(1000)},
-		{name: "int", value: int(5), pT: int32T, errMsg: "convert int to int32: its size depends on the platform, use a fixed-size integer type"},
-		{name: "named int", value: kindInt(5), pT: int64T, errMsg: "convert types.kindInt to int64: its size depends on the platform"},
-		{name: "uint", value: uint(5), pT: int64T, errMsg: "convert uint to int64: its size depends on the platform"},
-		{name: "uintptr", value: uintptr(5), pT: int32T, errMsg: "convert uintptr to int32: its size depends on the platform"},
+		{name: "int", value: int(5), pT: int32T, expected: int32(5)},
+		{name: "named int", value: kindInt(5), pT: int64T, expected: int64(5)},
+		{name: "int negative at UINT_64", value: int(-1), pT: int64T, cT: ct(parquet.ConvertedType_UINT_64), errMsg: "UINT_64 value -1 is out of range"},
+		{name: "uint", value: uint(5), pT: int64T, expected: int64(5)},
+		{name: "uint at UINT_32", value: uint(math.MaxUint32), pT: int32T, cT: ct(parquet.ConvertedType_UINT_32), expected: int32(-1)},
+		{name: "uintptr", value: uintptr(5), pT: int32T, expected: int32(5)},
+		{name: "uintptr above UINT_8", value: uintptr(256), pT: int32T, cT: ct(parquet.ConvertedType_UINT_8), errMsg: "UINT_8 value 256 is out of range"},
 		{name: "string", value: "5", pT: int32T, errMsg: "convert string to int32"},
 		{name: "other column types are unchanged", value: kindInt16(1), pT: boolT, errMsg: "convert types.kindInt16 to bool"},
 		{name: "nil", value: nil, pT: int32T, expected: nil},
@@ -265,6 +270,45 @@ func TestInterfaceToParquetTypeWithLogical(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.expected, got)
 		})
+	}
+}
+
+// TestPlatformSizedIntegerRange pins that int and uint maximums pass a column's range only where those types are 32 bits wide.
+func TestPlatformSizedIntegerRange(t *testing.T) {
+	int32T, int64T := parquet.TypePtr(parquet.Type_INT32), parquet.TypePtr(parquet.Type_INT64)
+	uint64CT := parquet.ConvertedTypePtr(parquet.ConvertedType_UINT_64)
+	maxUint := uint64(math.MaxUint)
+	wide := strconv.IntSize == 64
+
+	got, err := InterfaceToParquetTypeWithLogical(int(math.MaxInt), int32T, nil, nil)
+	if wide {
+		require.EqualError(t, err, "INT32 value 9223372036854775807 is out of range")
+	} else {
+		require.NoError(t, err)
+		require.Equal(t, int32(math.MaxInt32), got)
+	}
+
+	got, err = InterfaceToParquetTypeWithLogical(uint(math.MaxUint), int64T, nil, nil)
+	if wide {
+		require.EqualError(t, err, "INT64 value 18446744073709551615 is out of range")
+	} else {
+		require.NoError(t, err)
+		require.Equal(t, int64(maxUint), got)
+	}
+
+	// UINT_64 holds uint's maximum on any platform, as its bit pattern where uint is 64 bits wide.
+	got, err = InterfaceToParquetTypeWithLogical(uint(math.MaxUint), int64T, uint64CT, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(maxUint), got)
+
+	rendered, err := ConvertValue(int(math.MaxInt), &parquet.SchemaElement{Type: int32T})
+	if wide {
+		require.ErrorIs(t, err, ErrUnrenderable)
+		require.EqualError(t, err, "INT32: value cannot be rendered: value 9223372036854775807 is out of range")
+		require.Equal(t, int32(-1), rendered)
+	} else {
+		require.NoError(t, err)
+		require.Equal(t, int(math.MaxInt), rendered)
 	}
 }
 

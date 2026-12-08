@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -733,22 +734,37 @@ func TestNewParquetReader_DefaultNP(t *testing.T) {
 	require.Equal(t, int64(4), pr.np)
 }
 
-// TestNewParquetReader_PlatformSizedField pins that a struct with an int field cannot be read into, as it cannot be written from.
-func TestNewParquetReader_PlatformSizedField(t *testing.T) {
-	type stored struct {
-		Age int32 `parquet:"name=age, type=INT32"`
-	}
+// TestRoundTrip_PlatformSizedIntegers pins that int, uint and uintptr fields write and read back like the other integer kinds.
+func TestRoundTrip_PlatformSizedIntegers(t *testing.T) {
+	type count int
 	type row struct {
-		Age int `parquet:"name=age, type=INT32"`
+		I int         `parquet:"name=i, type=INT64"`
+		N count       `parquet:"name=n, type=INT32"`
+		U uint        `parquet:"name=u, type=INT64, convertedtype=UINT_64"`
+		P uintptr     `parquet:"name=p, type=INT32, convertedtype=UINT_32"`
+		O *int        `parquet:"name=o, type=INT64, repetitiontype=OPTIONAL"`
+		L []uint      `parquet:"name=l, type=LIST, valuetype=INT64"`
+		M map[int]int `parquet:"name=m, type=MAP, keytype=INT32, valuetype=INT64"`
+	}
+	o := -3
+	rows := []row{
+		{I: math.MinInt, N: -7, U: math.MaxUint, P: math.MaxUint32, O: &o, L: []uint{1, 2}, M: map[int]int{1: 10}},
+		{I: 7, N: math.MaxInt32, L: []uint{}, M: map[int]int{}},
 	}
 	fw := buffer.NewBufferWriter()
-	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(stored))
+	pw, err := writer.NewParquetWriterWithContext(t.Context(), fw, new(row))
 	require.NoError(t, err)
-	require.NoError(t, pw.WriteWithContext(t.Context(), stored{Age: 7}))
+	for _, r := range rows {
+		require.NoError(t, pw.WriteWithContext(t.Context(), r))
+	}
 	require.NoError(t, pw.WriteStopWithContext(t.Context()))
 
-	_, err = NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(row))
-	require.ErrorContains(t, err, "field [Age]: int has a platform-dependent size")
+	pr, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(fw.Bytes()), new(row))
+	require.NoError(t, err)
+	defer func() { _ = pr.ReadStop() }()
+	got := make([]row, len(rows))
+	require.NoError(t, pr.ReadWithContext(t.Context(), &got))
+	require.Equal(t, rows, got)
 }
 
 func TestNewParquetReader_OptionValidation(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/parquet"
 )
 
-// goInt is a fixed-size Go integer: its value, held as signed or unsigned, and its kind.
+// goInt is a Go integer: its value, held as signed or unsigned, and its kind.
 type goInt struct {
 	i        int64
 	u        uint64
@@ -17,7 +17,7 @@ type goInt struct {
 	kind     reflect.Kind
 }
 
-// goInteger reads a fixed-size Go integer, named or not; int, uint and uintptr are refused because their size depends on the platform.
+// goInteger reads a Go integer, named or not; int, uint and uintptr hold at most 64 bits on any platform.
 func goInteger(val any) (goInt, bool) {
 	switch v := val.(type) {
 	case int32:
@@ -28,10 +28,10 @@ func goInteger(val any) (goInt, bool) {
 	rv := reflect.ValueOf(val)
 	n := goInt{kind: rv.Kind()}
 	switch n.kind {
-	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n.i = rv.Int()
 		return n, true
-	case reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		n.u, n.unsigned = rv.Uint(), true
 		return n, true
 	}
@@ -178,10 +178,6 @@ func otherPhysicalInteger(src any, pT parquet.Type, cT *parquet.ConvertedType, l
 	}
 	n, ok := goInteger(src)
 	if !ok {
-		switch n.kind {
-		case reflect.Int, reflect.Uint, reflect.Uintptr:
-			return nil, fmt.Errorf("convert %T to %s: its size depends on the platform, use a fixed-size integer type", src, goType)
-		}
 		return nil, fmt.Errorf("convert %T to %s", src, goType)
 	}
 	unsignedColumn := annotated && storesUnsignedBits(width, cT, lT)
