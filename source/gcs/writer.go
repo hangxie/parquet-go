@@ -31,8 +31,7 @@ func NewGcsFileWriter(ctx context.Context, projectID, bucketName, name string) (
 		return nil, fmt.Errorf("new gcs writer with client: %w", err)
 	}
 
-	// Set externalClient to false so we close it when calling `Close`.
-	r.externalClient = false
+	r.ownClient()
 
 	return r, nil
 }
@@ -49,13 +48,12 @@ func NewGcsFileWriterWithClient(ctx context.Context, client *storage.Client, pro
 
 	return &gcsFileWriter{
 		gcsFile: gcsFile{
-			projectID:      projectID,
-			bucketName:     bucketName,
-			filePath:       name,
-			gcsClient:      client,
-			object:         obj,
-			ctx:            ctx,
-			externalClient: true,
+			projectID:  projectID,
+			bucketName: bucketName,
+			filePath:   name,
+			gcsClient:  client,
+			object:     obj,
+			ctx:        ctx,
 		},
 		gcsWriter: writer,
 	}, nil
@@ -69,17 +67,21 @@ func (g *gcsFileWriter) Create(name string) (source.ParquetFileWriter, error) {
 }
 
 func (g *gcsFileWriter) CreateContext(ctx context.Context, name string) (source.ParquetFileWriter, error) {
-	if g.gcsClient == nil {
-		w, err := NewGcsFileWriter(ctx, g.projectID, g.bucketName, name)
+	if g.gcsClient == nil && g.ctx != nil {
+		reopened, err := NewGcsFileWriter(ctx, g.projectID, g.bucketName, name)
 		if err != nil {
 			return nil, fmt.Errorf("open gcs writer: %w", err)
 		}
-		return w, nil
+		return reopened, nil
+	}
+	if g.gcsClient == nil {
+		return nil, errors.New("open gcs writer: uninitialized writer")
 	}
 	w, err := NewGcsFileWriterWithClient(ctx, g.gcsClient, g.projectID, g.bucketName, name)
 	if err != nil {
 		return nil, fmt.Errorf("open gcs writer with client: %w", err)
 	}
+	w.retainClient(&g.gcsFile)
 	return w, nil
 }
 
@@ -90,22 +92,14 @@ func (g *gcsFileWriter) Write(b []byte) (int, error) {
 
 // Close commits the upload, creating the object even if nothing was written, then closes an owned client.
 func (g *gcsFileWriter) Close() error {
-	var errs []error
+	var uploadErr error
 
 	// Commit the upload before closing the client it runs on.
 	if g.gcsWriter != nil {
 		if err := g.gcsWriter.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close GCS writer: %w", err))
+			uploadErr = fmt.Errorf("close GCS writer: %w", err)
 		}
 	}
 
-	if !g.externalClient && g.gcsClient != nil {
-		if err := g.gcsClient.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close GCS client: %w", err))
-		}
-
-		g.gcsClient = nil
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(uploadErr, g.closeClient())
 }

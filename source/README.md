@@ -35,7 +35,7 @@ Supported sources:
 
 ## Google Cloud Storage
 
-`gcs.NewGcsFileReader` and `gcs.NewGcsFileWriter` create their own storage client with `storage.NewClient(ctx)` and close it in `Close`. That client authenticates with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). To authenticate differently, for example anonymously for a public bucket, build the client yourself and pass it to `gcs.NewGcsFileReaderWithClient` or `gcs.NewGcsFileWriterWithClient`; a client supplied this way is left open for the caller to close.
+`gcs.NewGcsFileReader` and `gcs.NewGcsFileWriter` create their own storage client with `storage.NewClient(ctx)` and share it across handles returned by `Open`, `Clone`, or `Create`. Handles may close in any order. The last handle closes the client. That client authenticates with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). To authenticate differently, for example anonymously for a public bucket, build the client yourself and pass it to `gcs.NewGcsFileReaderWithClient` or `gcs.NewGcsFileWriterWithClient`; a client supplied this way is left open for the caller to close.
 
 The `projectID` argument is only recorded on the source; object access is authorized against the bucket and does not depend on it. A reader `generation` of `-1` reads the latest generation of the object.
 
