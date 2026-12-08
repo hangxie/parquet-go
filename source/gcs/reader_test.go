@@ -51,46 +51,44 @@ func TestGcsReader_Close(t *testing.T) {
 		err = reader.Close()
 		require.NoError(t, err)
 	})
-
-	t.Run("mimic-internal-client", func(t *testing.T) {
-		client, err := storage.NewClient(ctx, option.WithoutAuthentication())
-		require.NoError(t, err)
-
-		reader, err := NewGcsFileReaderWithClient(ctx, client, gcsProjectID, gcsBucket, gcsObjectName, gcsObjectVersion)
-		require.NoError(t, err)
-		reader.ownClient()
-		opened, err := reader.Open(gcsObjectName)
-		require.NoError(t, err)
-		clone, err := opened.Clone()
-		require.NoError(t, err)
-		require.EqualValues(t, 3, reader.clientRefs.Load())
-		require.NoError(t, opened.Close())
-		require.NoError(t, opened.Close())
-		require.EqualValues(t, 2, reader.clientRefs.Load())
-		require.NoError(t, reader.Close())
-		buf := make([]byte, 4)
-		_, err = io.ReadFull(clone, buf)
-		require.NoError(t, err)
-		require.Equal(t, common.MagicBytes, string(buf))
-		require.NoError(t, clone.Close())
-		require.Zero(t, reader.clientRefs.Load())
-	})
 }
 
 func TestNewGcsFileReader(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/storage/v1/b/test-bucket/o/file" {
+		switch r.URL.Path {
+		case "/storage/v1/b/test-bucket/o/file":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"bucket":"test-bucket","name":"file","size":"4"}`)
+		case "/test-bucket/file":
+			_, _ = io.WriteString(w, common.MagicBytes)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"bucket":"test-bucket","name":"file","size":"0"}`)
 	}))
 	defer server.Close()
 	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
 	reader, err := NewGcsFileReader(t.Context(), "", "test-bucket", "file", -1)
 	require.NoError(t, err)
+	opened, err := reader.Open("file")
+	require.NoError(t, err)
+	clone, err := opened.Clone()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, reader.clientRefs.Load())
 	require.NoError(t, reader.Close())
+
+	data, err := io.ReadAll(opened)
+	require.NoError(t, err)
+	require.Equal(t, common.MagicBytes, string(data))
+	require.NoError(t, opened.Close())
+	require.NoError(t, opened.Close())
+	require.EqualValues(t, 1, reader.clientRefs.Load())
+
+	data, err = io.ReadAll(clone)
+	require.NoError(t, err)
+	require.Equal(t, common.MagicBytes, string(data))
+	require.NoError(t, clone.Close())
+	require.Zero(t, reader.clientRefs.Load())
+
 	_, err = reader.Clone()
 	require.ErrorContains(t, err, "uninitialized")
 	missing, err := reader.Open("missing")

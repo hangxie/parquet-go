@@ -1,3 +1,4 @@
+// Package gcs provides Google Cloud Storage file handles. Serialize calls on each handle. Separate handles may be used concurrently.
 package gcs
 
 import (
