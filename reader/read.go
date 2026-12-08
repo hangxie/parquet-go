@@ -21,7 +21,7 @@ func (pr *ParquetReader) Read(dstInterface any) error {
 
 // ReadWithContext reads rows using ctx and preserves the logical row position if unmarshaling fails. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadWithContext(ctx context.Context, dstInterface any) error {
-	if err := pr.setCursorContext(ctx); err != nil {
+	if err := pr.setRowCursorContext(ctx); err != nil {
 		return err
 	}
 	return pr.read(dstInterface, "")
@@ -36,7 +36,7 @@ func (pr *ParquetReader) ReadByNumber(maxReadNumber int) ([]any, error) {
 
 // ReadByNumberWithContext reads up to maxReadNumber objects using ctx. See [ErrResetRequired] for cursor recovery.
 func (pr *ParquetReader) ReadByNumberWithContext(ctx context.Context, maxReadNumber int) ([]any, error) {
-	if err := pr.setCursorContext(ctx); err != nil {
+	if err := pr.setRowCursorContext(ctx); err != nil {
 		return nil, err
 	}
 	if maxReadNumber < 0 {
@@ -79,7 +79,7 @@ func (pr *ParquetReader) ReadPartial(dstInterface any, prefixPath string) error 
 //
 // Deprecated: open the reader with a schema that lists only the columns you need and use ReadWithContext.
 func (pr *ParquetReader) ReadPartialWithContext(ctx context.Context, dstInterface any, prefixPath string) error {
-	if err := pr.setCursorContext(ctx); err != nil {
+	if err := pr.setRowCursorContext(ctx); err != nil {
 		return err
 	}
 	prefixPath, err := pr.resolvePartialPrefix(prefixPath)
@@ -105,7 +105,7 @@ func (pr *ParquetReader) ReadPartialByNumber(maxReadNumber int, prefixPath strin
 //
 // Deprecated: open the reader with a schema that lists only the columns you need and use ReadByNumberWithContext.
 func (pr *ParquetReader) ReadPartialByNumberWithContext(ctx context.Context, maxReadNumber int, prefixPath string) ([]any, error) {
-	if err := pr.setCursorContext(ctx); err != nil {
+	if err := pr.setRowCursorContext(ctx); err != nil {
 		return nil, err
 	}
 	if maxReadNumber < 0 {

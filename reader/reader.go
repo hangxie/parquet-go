@@ -66,6 +66,7 @@ type ParquetReader struct {
 	defaultCtx         context.Context
 	ctx                context.Context
 	resetRequired      bool
+	rowResetRequired   bool  // a failed column operation left the columns at different rows
 	noColumnRowsRead   int64 // row cursor for a schema without columns
 	columnSchema       columnSchemaMapping
 	fileSchemaOnce     sync.Once
@@ -173,7 +174,7 @@ func (pr *ParquetReader) useSchema(ctx context.Context, sh *schema.SchemaHandler
 	}
 	replaced := pr.ColumnBuffers
 	pr.ColumnBuffers = buffers
-	pr.resetRequired = false
+	pr.resetRequired, pr.rowResetRequired = false, false
 	pr.noColumnRowsRead = 0
 	pr.ObjType = objType
 	if errs := closeColumnBuffers(context.WithoutCancel(pr.context()), replaced); len(errs) > 0 {

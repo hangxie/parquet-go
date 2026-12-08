@@ -816,32 +816,94 @@ func TestCancelledMultiColumnSkipRequiresReset(t *testing.T) {
 }
 
 func TestColumnFailureRequiresReset(t *testing.T) {
-	for _, operation := range []string{"read column", "skip column", "skip rows"} {
+	pr := newCancellationReader(t)
+	for _, chunk := range pr.Footer.RowGroups[0].Columns {
+		chunk.OffsetIndexOffset = nil
+		chunk.OffsetIndexLength = nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, cb := range pr.ColumnBuffers {
+		cb.PFile = cancelDuringRead{cb.PFile, cancel, true}
+	}
+	err := pr.SkipRowsWithContext(ctx, 1)
+	require.ErrorIs(t, err, ErrResetRequired)
+	require.ErrorIs(t, err, context.Canceled)
+	requireResetForCursorOperations(t, pr)
+}
+
+// TestColumnOperationFailureBlocksItsColumn pins that a failed column read or skip blocks that column and row operations, while other columns keep their cursors.
+func TestColumnOperationFailureBlocksItsColumn(t *testing.T) {
+	for _, operation := range []string{"read column", "skip column"} {
 		t.Run(operation, func(t *testing.T) {
 			pr := newCancellationReader(t)
 			for _, chunk := range pr.Footer.RowGroups[0].Columns {
 				chunk.OffsetIndexOffset = nil
 				chunk.OffsetIndexLength = nil
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			failCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			for _, cb := range pr.ColumnBuffers {
-				cb.PFile = cancelDuringRead{cb.PFile, cancel, true}
-			}
+			failed := pr.SchemaHandler.ValueColumns[0]
+			pr.ColumnBuffers[failed].PFile = cancelDuringRead{pr.ColumnBuffers[failed].PFile, cancel, true}
 			var err error
 			switch operation {
 			case "read column":
-				_, _, _, err = pr.ReadColumnByIndexWithContext(ctx, 0, 1)
+				_, _, _, err = pr.ReadColumnByIndexWithContext(failCtx, 0, 1)
 			case "skip column":
-				err = pr.SkipRowsByIndexWithContext(ctx, 0, 1)
-			case "skip rows":
-				err = pr.SkipRowsWithContext(ctx, 1)
+				err = pr.SkipRowsByIndexWithContext(failCtx, 0, 1)
 			}
 			require.ErrorIs(t, err, ErrResetRequired)
 			require.ErrorIs(t, err, context.Canceled)
-			requireResetForCursorOperations(t, pr)
+
+			ctx := t.Context()
+			_, _, _, pathErr := pr.ReadColumnByPathWithContext(ctx, failed, 1)
+			_, _, _, indexErr := pr.ReadColumnByIndexWithContext(ctx, 0, 1)
+			rows := make([]cancellationRow, 1)
+			for _, err := range []error{pathErr, indexErr, pr.SkipRowsByPathWithContext(ctx, failed, 1), pr.SkipRowsByIndexWithContext(ctx, 0, 1), pr.ReadWithContext(ctx, &rows), pr.SkipRowsWithContext(ctx, 1)} {
+				require.ErrorIs(t, err, ErrResetRequired)
+				require.NotErrorIs(t, err, context.Canceled)
+			}
+
+			require.NoError(t, pr.SkipRowsByIndexWithContext(ctx, 1, 1))
+			values, _, _, err := pr.ReadColumnByIndexWithContext(ctx, 1, 2)
+			require.NoError(t, err)
+			require.Equal(t, []any{int32(1), int32(2)}, values)
+			values, _, _, err = pr.ReadColumnByIndexWithContext(ctx, 2, 1)
+			require.NoError(t, err)
+			require.Equal(t, []any{int32(0)}, values)
+
+			require.NoError(t, pr.ResetWithContext(ctx))
+			require.NoError(t, pr.ReadWithContext(ctx, &rows))
+			require.Equal(t, []cancellationRow{{0, 0, 0}}, rows)
 		})
 	}
+}
+
+// TestColumnOperationFailureClearedWithBuffer pins that replacing a failed column's buffer unblocks that column, but row operations wait for a reset that realigns every column.
+func TestColumnOperationFailureClearedWithBuffer(t *testing.T) {
+	pr := newCancellationReader(t)
+	failCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failed := pr.SchemaHandler.ValueColumns[0]
+	pr.ColumnBuffers[failed].PFile = cancelDuringRead{pr.ColumnBuffers[failed].PFile, cancel, true}
+	_, _, _, err := pr.ReadColumnByIndexWithContext(failCtx, 0, 1)
+	require.ErrorIs(t, err, ErrResetRequired)
+
+	// Another column moves on while the failed one is replaced at row zero.
+	ctx := t.Context()
+	require.NoError(t, pr.SkipRowsByIndexWithContext(ctx, 1, 3))
+	require.NoError(t, source.CloseWithContext(ctx, pr.ColumnBuffers[failed].PFile))
+	delete(pr.ColumnBuffers, failed)
+	values, _, _, err := pr.ReadColumnByIndexWithContext(ctx, 0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []any{int32(0), int32(1)}, values)
+
+	rows := make([]cancellationRow, 1)
+	require.ErrorIs(t, pr.ReadWithContext(ctx, &rows), ErrResetRequired)
+	require.ErrorIs(t, pr.SkipRowsWithContext(ctx, 1), ErrResetRequired)
+	require.NoError(t, pr.ResetWithContext(ctx))
+	require.NoError(t, pr.ReadWithContext(ctx, &rows))
+	require.Equal(t, []cancellationRow{{0, 0, 0}}, rows)
 }
 
 func TestCancelledSkipBeforeDispatchCanRetry(t *testing.T) {

@@ -56,6 +56,8 @@ type ColumnBufferType struct {
 	// column chunk as fully consumed even though earlier pages were skipped unread.
 	indexedPagesRemaining    int
 	indexedDictionaryPending bool
+	// cursorInvalid marks a cursor that a failed column read or skip left at an unknown row.
+	cursorInvalid bool
 }
 
 // NewColumnBuffer opens the column at pathStr, built with common.PathToStr, and checks it against the file schema when the file has row groups.

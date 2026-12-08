@@ -817,7 +817,17 @@ pw, err := writer.NewParquetWriter(fw, new(MyStruct),
 
 `ParquetWriter.Write` returns an error for a nil row or nil row pointer. `ParquetReader.Read` requires a non-nil pointer to a slice and uses its length as the requested row count. An unmarshal error leaves the reader at the start of the requested batch. Retry with a compatible destination, or use `SkipRows` to advance past rows you want to discard. Retrying the same data with the same destination can return the same error. `CSVWriter.Write` and `CSVWriter.WriteString` require exactly one field per schema column and return a field-count error before buffering the row.
 
-If a read, skip, or reset fails, check `errors.Is(err, reader.ErrResetRequired)` first. When it matches, the failing call also reports the underlying cause. Subsequent reads and skips return `ErrResetRequired` until `ResetWithContext` succeeds or `SetSchemaHandlerFromJSON` installs a new schema. Both restart at row zero. A reset requested with an already-cancelled context preserves the current position. To resume at a known row, track the number of rows successfully consumed and call `SkipRowsWithContext` with that count after resetting. If the error only indicates cancellation or deadline expiry, retry the operation with a fresh context.
+If a read, skip, or reset fails, check `errors.Is(err, reader.ErrResetRequired)` first. When it matches, the failing call also reports the underlying cause. Later calls that the failure blocks return `ErrResetRequired`:
+
+- A failed row read, `SkipRowsWithContext`, or reset blocks every read and skip.
+- A failed `ReadColumnBy*` or `SkipRowsBy*` call blocks that column, and row reads and `SkipRowsWithContext`, which move every column. Other columns keep their cursors and can still be read and skipped.
+
+How to recover:
+
+- `ResetWithContext` or `SetSchemaHandlerFromJSON` clears every block once it succeeds. Both restart every column at row zero.
+- A column blocked by its own failure can also be replaced on its own: close its `PFile` and delete it from `ColumnBuffers`, and the next column call reopens it at row zero. Row reads and `SkipRowsWithContext` stay blocked until a reset, since nothing else puts every column back at the same row.
+
+A reset requested with an already-cancelled context preserves the current position. To resume at a known row, track the number of rows successfully consumed and call `SkipRowsWithContext` with that count after resetting. If the error only indicates cancellation or deadline expiry, retry the operation with a fresh context.
 
 Writers buffer rows until a page's worth is collected, so `Write` copies every part of a row the caller could still change: slices including `[]byte`, maps, pointers, and values held in interfaces. Only what the schema writes is copied; a field or map key outside the schema keeps the caller's value and is never walked. `ArrowWriter` copies strings out of the record batch, so the batch may be released and its memory reused. A caller may reuse or change its values, buffers, and `[]any` rows as soon as `Write` returns. Rows made only of numbers, strings, and structs or arrays of them are not copied, and a nil slice, map, or pointer stays nil. Up to v3.12.2 writers kept the caller's values until the next flush, so a reused buffer changed rows already written. Copying costs time and memory roughly in proportion to the bytes it copies. A caller that never changes a value after passing it to `Write` can skip the copy with `writer.WithRowCopy(false)`; with copying off, any value changed before the next flush changes rows already written, as up to v3.12.2.
 
