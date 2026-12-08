@@ -66,8 +66,7 @@ parquet-go builds with the latest Go toolchain and is guaranteed to stay compati
 
 Integer fields changed as follows; see [Primitive Types](#primitive-types).
 
-- A struct field of type `int`, `uint` or `uintptr`, or a type defined from one, is refused by `schema.NewSchemaHandlerFromStruct`, so by both writers and readers built from the struct, because its size depends on the platform. Reading into one fails too, and so does `types.InterfaceToParquetType` for such a value. Use `int32` or `int64` instead, or `uint32` or `uint64` for an unsigned column.
-- The struct writer reports an integer its column cannot hold instead of truncating it. An `int64` holding 2³² + 5 in an `INT32` column used to be stored as 5, and a `uint32` above 2³¹−1 in an `INT32` column without an unsigned annotation as a negative number.
+- The struct writer reports an integer its column cannot hold instead of truncating it. An `int64` or `int` holding 2³² + 5 in an `INT32` column used to be stored as 5, and a `uint32` above 2³¹−1 in an `INT32` column without an unsigned annotation as a negative number.
 - The struct writer also reports a value outside a narrow annotation such as `UINT_8` on an `INT32` column, which it used to store unchecked.
 - `types.InterfaceToParquetTypeWithLogical` applies these checks for a caller converting values itself. `types.InterfaceToParquetType` has no annotation to check, so it takes an unsigned value as the bit pattern it fits and rejects only a value too wide for the physical type.
 
@@ -336,23 +335,23 @@ Readers check footer tree completeness even when a struct, JSON schema, or schem
 | `BYTE_ARRAY` | `string` |
 | `FIXED_LEN_BYTE_ARRAY` | `string` |
 
-An integer column also takes a field of another fixed-size integer type: `int8`, `int16`, `uint8`, `uint16`, `uint32`, `uint64`, or the other of `int32` and `int64`. The writer stores the value if the column can hold it and reports an error otherwise:
+An integer column also takes a field of another integer type: `int`, `int8`, `int16`, `uint`, `uint8`, `uint16`, `uint32`, `uint64`, `uintptr`, or the other of `int32` and `int64`. The writer stores the value if the column can hold it and reports an error otherwise:
 
 - A signed value must fit the physical type, which for `INT32` is −2³¹ to 2³¹−1.
 - A value above that fits only an unsigned column of the same width, `UINT_32` or `UINT_64`, which stores it as its bit pattern. Such a column takes a negative value only from its own type, `int32` for `UINT_32` and `int64` for `UINT_64`, as that bit pattern; a negative of any other type is out of range.
 - A narrow annotation such as `INT_8` or `UINT_16` on an `INT32` column limits the range further, as it does for the CSV and JSON writers. On an `INT64` column the format does not allow it, so it is not checked there, on write or on read.
 
-Reading an integer into a fixed-size integer field returns an error if the value falls outside the field’s range. For `UINT_32` and `UINT_64` columns, the destination field determines how the reader interprets the stored bits.
+Reading an integer into an integer field returns an error if the value falls outside the field’s range. For `UINT_32` and `UINT_64` columns, the destination field determines how the reader interprets the stored bits.
 
 - An `any` field or a field of the signed physical type (`int32` or `int64`, respectively) keeps the stored bit pattern.
-- Other fixed-size integer fields receive the unsigned number if it fits. For example, a stored `UINT_32` of -1 reads as 4294967295 into `uint32`, `int64`, or `uint64`.
+- Other integer fields receive the unsigned number if it fits. For example, a stored `UINT_32` of -1 reads as 4294967295 into `uint32`, `int64`, or `uint64`.
 - A `float32` or `float64` field receives the unsigned number rounded to its precision. The largest `UINT_64` (2⁶⁴−1) rounds to 2⁶⁴ in both float types.
 
-`int`, `uint` and `uintptr` are refused for reading and writing, because their size depends on the platform.
+`int`, `uint` and `uintptr` follow these rules at their size on the platform, so a 32-bit build reports a 64-bit value its `int` field cannot hold.
 
 When reading into typed fields:
 
-- A `FLOAT` or `DOUBLE` fits a fixed-size integer field if the value is finite, integral, and in range. For example, `127.0` fits an `int8`, and negative zero reads as zero.
+- A `FLOAT` or `DOUBLE` fits an integer field if the value is finite, integral, and in range. For example, `127.0` fits an `int8`, and negative zero reads as zero.
 - A fractional or out-of-range value, NaN, or either infinity makes the read call return an error. Earlier releases silently accepted these values. To retain truncation, read into a floating-point field, check the range, and truncate explicitly.
 - Reading an `INT32` or `INT64` column into a string field makes the read call return an error. Earlier releases treated the integer as a Unicode code point. To get `"A"` from 65, read the integer and use `string(rune(n))`. For `"65"`, format the integer as decimal.
 
@@ -482,13 +481,12 @@ Raw mode returns the value itself for every integer column, and reports one outs
 
 Up to v3.15.0 such a value always came back as itself. A `DECIMAL(9,2)` field of type `cents` holding 256 rendered as `256` rather than `2.56`, and the range check for narrow integer annotations skipped it. A converting column now renders by its annotation, so a marshaler on the type no longer applies there.
 
-`marshal.ConvertToJSONFriendly` and `types.ConvertValue` also take any other fixed-size Go integer, named or not, and render it as the column's physical value would render:
+`marshal.ConvertToJSONFriendly` and `types.ConvertValue` also take any other Go integer, named or not, and render it as the column's physical value would render:
 
 - An `int16` holding 256 in a `DECIMAL(9,2)` column renders `2.56`, and an `int64` in an `INT32` `DATE` column renders the date.
 - A value the column cannot hold is reported with `types.ErrUnrenderable` in both modes, alongside the rendering of its truncation. An `int64` above 2³¹−1 in an `INT32` column is one. The range is the writer's, described under [Primitive Types](#primitive-types).
 - Where the column passes the value through and stores the same number, it comes back as itself, as for `cents` above. Otherwise it comes back as the stored value, so a `uint32` above 2³¹−1 in a `UINT_32` column renders in raw mode as the negative `int32` the raw scan reads back.
 - The exported converters, such as `types.ConvertDecimalValue`, still take only `int32`, `int64` and types defined from them.
-- `int`, `uint` and `uintptr` are a wrong Go type, and pass through unconverted; see [Primitive Types](#primitive-types).
 
 Up to v3.15.0 these values also came back as themselves, unconverted and unchecked.
 

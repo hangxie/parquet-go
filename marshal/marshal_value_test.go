@@ -1,7 +1,9 @@
 package marshal
 
 import (
+	"math"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -171,6 +173,14 @@ func TestMarshalUnknown(t *testing.T) {
 
 // TestMarshalIntegerRange pins that a struct writes only an integer its annotated column holds, rather than truncating it.
 func TestMarshalIntegerRange(t *testing.T) {
+	// int and uint maximums pass 32 bits only where those types are 64 bits wide.
+	maxUint := uint64(math.MaxUint)
+	maxIntStored, maxIntErr := any(int32(math.MaxInt32)), ""
+	maxUintStored, maxUintErr := any(int64(maxUint)), ""
+	if strconv.IntSize == 64 {
+		maxIntStored, maxIntErr = nil, "INT32 value 9223372036854775807 is out of range"
+		maxUintStored, maxUintErr = nil, "INT64 value 18446744073709551615 is out of range"
+	}
 	testCases := []struct {
 		name   string
 		value  any
@@ -188,7 +198,13 @@ func TestMarshalIntegerRange(t *testing.T) {
 		{name: "uint32 at UINT_32", value: uint32(1 << 31), tag: "type=INT32, convertedtype=UINT_32", stored: int32(-1 << 31)},
 		{name: "int32 above UINT_8", value: int32(256), tag: "type=INT32, convertedtype=UINT_8", errMsg: "UINT_8 value 256 is out of range"},
 		{name: "int16 above INTEGER(8,true)", value: int16(128), tag: "type=INT32, logicaltype=INTEGER, logicaltype.bitwidth=8, logicaltype.issigned=true", errMsg: "INT_8 value 128 is out of range"},
-		{name: "int held in any", value: any(int(5)), tag: "type=INT64", errMsg: "convert int to int64: its size depends on the platform"},
+		{name: "int held in any", value: any(int(5)), tag: "type=INT64", stored: int64(5)},
+		{name: "int at INT32", value: int(-5), tag: "type=INT32", stored: int32(-5)},
+		{name: "int max at INT32", value: int(math.MaxInt), tag: "type=INT32", stored: maxIntStored, errMsg: maxIntErr},
+		{name: "int negative at UINT_64", value: int(-1), tag: "type=INT64, convertedtype=UINT_64", errMsg: "UINT_64 value -1 is out of range"},
+		{name: "uint max at UINT_64", value: uint(math.MaxUint), tag: "type=INT64, convertedtype=UINT_64", stored: int64(maxUint)},
+		{name: "uint max at INT64", value: uint(math.MaxUint), tag: "type=INT64", stored: maxUintStored, errMsg: maxUintErr},
+		{name: "uintptr at UINT_32", value: uintptr(math.MaxUint32), tag: "type=INT32, convertedtype=UINT_32", stored: int32(-1)},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -117,7 +117,7 @@ func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 	return res, nil
 }
 
-// createLeafSchema adds a primitive column, refusing int, uint and uintptr because their size depends on the platform.
+// createLeafSchema adds a primitive column, refusing a pointer type that points to itself.
 func createLeafSchema(item *Item, schemaElements *[]*parquet.SchemaElement, infos *[]*common.Tag) error {
 	// A repeated field's elements reach here still behind their pointer, and type P *P never stops being one.
 	leaf := item.GoType
@@ -126,10 +126,6 @@ func createLeafSchema(item *Item, schemaElements *[]*parquet.SchemaElement, info
 			return fmt.Errorf("field [%s]: %v points to itself", item.Info.InName, item.GoType)
 		}
 		seen[leaf] = true
-	}
-	switch leaf.Kind() {
-	case reflect.Int, reflect.Uint, reflect.Uintptr:
-		return fmt.Errorf("field [%s]: %v has a platform-dependent size, use a fixed-size integer type such as int32 or int64", item.Info.InName, leaf)
 	}
 	schema, err := common.NewSchemaElementFromTagMap(item.Info)
 	if err != nil {

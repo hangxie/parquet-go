@@ -463,62 +463,52 @@ func TestNewSchemaHandlerFromStruct_SelfPointer(t *testing.T) {
 	}
 }
 
-// TestNewSchemaHandlerFromStruct_PlatformSizedIntegers pins that int, uint and uintptr are refused wherever a column would hold one.
+// TestNewSchemaHandlerFromStruct_PlatformSizedIntegers pins that int, uint and uintptr build a column wherever another integer kind would.
 func TestNewSchemaHandlerFromStruct_PlatformSizedIntegers(t *testing.T) {
 	type count int
 	type inner struct {
 		N int `parquet:"name=n, type=INT64"`
 	}
-	testCases := map[string]struct {
-		obj    any
-		errMsg string
-	}{
-		"int": {obj: new(struct {
+	testCases := map[string]any{
+		"int": new(struct {
 			V int `parquet:"name=v, type=INT64"`
-		}), errMsg: "field [V]: int has a platform-dependent size"},
-		"named int": {obj: new(struct {
+		}),
+		"named int": new(struct {
 			V count `parquet:"name=v, type=INT32"`
-		}), errMsg: "field [V]: schema.count has a platform-dependent size"},
-		"uint": {obj: new(struct {
+		}),
+		"uint": new(struct {
 			V uint `parquet:"name=v, type=INT64"`
-		}), errMsg: "field [V]: uint has a platform-dependent size"},
-		"uintptr": {obj: new(struct {
+		}),
+		"uintptr": new(struct {
 			V uintptr `parquet:"name=v, type=INT64"`
-		}), errMsg: "field [V]: uintptr has a platform-dependent size"},
-		"optional": {obj: new(struct {
-			V *int `parquet:"name=v, type=INT64"`
-		}), errMsg: "field [V]: int has a platform-dependent size"},
-		"repeated": {obj: new(struct {
+		}),
+		"optional": new(struct {
+			V *int `parquet:"name=v, type=INT64, repetitiontype=OPTIONAL"`
+		}),
+		"repeated": new(struct {
 			V []int `parquet:"name=v, type=INT64, repetitiontype=REPEATED"`
-		}), errMsg: "field [V]: int has a platform-dependent size"},
-		"repeated pointer": {obj: new(struct {
+		}),
+		"repeated pointer": new(struct {
 			V []*int `parquet:"name=v, type=INT32, repetitiontype=REPEATED"`
-		}), errMsg: "field [V]: int has a platform-dependent size"},
-		"list element": {obj: new(struct {
+		}),
+		"list element": new(struct {
 			V []uint `parquet:"name=v, type=LIST, valuetype=INT64"`
-		}), errMsg: "field [Element]: uint has a platform-dependent size"},
-		"map key": {obj: new(struct {
+		}),
+		"map key": new(struct {
 			V map[int]string `parquet:"name=v, type=MAP, keytype=INT64, valuetype=BYTE_ARRAY"`
-		}), errMsg: "field [Key]: int has a platform-dependent size"},
-		"map value": {obj: new(struct {
+		}),
+		"map value": new(struct {
 			V map[string]int `parquet:"name=v, type=MAP, keytype=BYTE_ARRAY, valuetype=INT64"`
-		}), errMsg: "field [Value]: int has a platform-dependent size"},
-		"nested": {obj: new(struct {
+		}),
+		"nested": new(struct {
 			V inner `parquet:"name=v"`
-		}), errMsg: "field [N]: int has a platform-dependent size"},
-		"untagged is not a column": {obj: new(struct {
-			V int32 `parquet:"name=v, type=INT32"`
-			N int
-		})},
+		}),
 	}
-	for name, tc := range testCases {
+	for name, obj := range testCases {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewSchemaHandlerFromStruct(tc.obj)
-			if tc.errMsg == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tc.errMsg)
+			sh, err := NewSchemaHandlerFromStruct(obj)
+			require.NoError(t, err)
+			require.NotEmpty(t, sh.ValueColumns)
 		})
 	}
 }

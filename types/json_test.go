@@ -2599,7 +2599,7 @@ type statusUint8 uint8
 
 func (s statusUint8) MarshalText() ([]byte, error) { return fmt.Appendf(nil, "S%d", uint8(s)), nil }
 
-// TestConvertValueIntegerKinds pins that a fixed-size Go integer of any kind renders as its column's physical value would.
+// TestConvertValueIntegerKinds pins that a Go integer of any kind renders as its column's physical value would.
 func TestConvertValueIntegerKinds(t *testing.T) {
 	int32T, int64T := parquet.TypePtr(parquet.Type_INT32), parquet.TypePtr(parquet.Type_INT64)
 	ct := parquet.ConvertedTypePtr
@@ -2649,7 +2649,9 @@ func TestConvertValueIntegerKinds(t *testing.T) {
 			name: "uint32 beyond unannotated INT32", value: uint32(math.MaxUint32), se: element(int32T, nil, nil), interpreted: int32(-1), raw: int32(-1),
 			errMsg: "INT32: value cannot be rendered: value 4294967295 is out of range",
 		},
-		{name: "int is a wrong type and passes through", value: int(256), se: element(int32T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: int(256), raw: int(256)},
+		{name: "int at DECIMAL", value: int(256), se: element(int32T, ct(parquet.ConvertedType_DECIMAL), nil), interpreted: json.Number("2.56"), raw: int(256)},
+		{name: "uint at UINT_32", value: uint(math.MaxUint32), se: element(int32T, ct(parquet.ConvertedType_UINT_32), nil), interpreted: uint32(math.MaxUint32), raw: int32(-1)},
+		{name: "uintptr at INT64 TIMESTAMP_MILLIS", value: uintptr(7), se: element(int64T, ct(parquet.ConvertedType_TIMESTAMP_MILLIS), nil), interpreted: "1970-01-01T00:00:00.007Z", raw: uintptr(7)},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

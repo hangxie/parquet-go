@@ -78,10 +78,10 @@ func TestInterfaceToParquetType(t *testing.T) {
 
 		// Type conversions (via reflection)
 		{
-			name:   "int_to_int32",
-			value:  int(42),
-			pT:     parquet.TypePtr(parquet.Type_INT32),
-			errMsg: "convert int to int32: its size depends on the platform",
+			name:     "int_to_int32",
+			value:    int(42),
+			pT:       parquet.TypePtr(parquet.Type_INT32),
+			expected: int32(42),
 		},
 		{
 			name:     "int8_to_int32",
@@ -179,19 +179,18 @@ func TestInterfaceToParquetType(t *testing.T) {
 			pT:       parquet.TypePtr(parquet.Type_BOOLEAN),
 			expected: true,
 		},
-		// int, uint and uintptr are refused because their size depends on the platform
 		{
-			name:   "int_to_int64",
-			value:  int(42),
-			pT:     parquet.TypePtr(parquet.Type_INT64),
-			errMsg: "convert int to int64: its size depends on the platform",
+			name:     "int_to_int64",
+			value:    int(42),
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			expected: int64(42),
 		},
 		// unsigned int types to int32
 		{
-			name:   "uint_to_int32",
-			value:  uint(42),
-			pT:     parquet.TypePtr(parquet.Type_INT32),
-			errMsg: "convert uint to int32: its size depends on the platform",
+			name:     "uint_to_int32",
+			value:    uint(42),
+			pT:       parquet.TypePtr(parquet.Type_INT32),
+			expected: int32(42),
 		},
 		{
 			name:     "uint8_to_int32",
@@ -213,10 +212,10 @@ func TestInterfaceToParquetType(t *testing.T) {
 		},
 		// unsigned int types to int64
 		{
-			name:   "uint_to_int64",
-			value:  uint(42),
-			pT:     parquet.TypePtr(parquet.Type_INT64),
-			errMsg: "convert uint to int64: its size depends on the platform",
+			name:     "uint_to_int64",
+			value:    uint(42),
+			pT:       parquet.TypePtr(parquet.Type_INT64),
+			expected: int64(42),
 		},
 		{
 			name:     "uint32_to_int64",

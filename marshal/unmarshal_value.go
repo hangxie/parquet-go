@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/hangxie/parquet-go/v3/common"
@@ -246,14 +247,17 @@ func integerOutOfRange(dst, src reflect.Value) bool {
 
 // The exclusive upper bounds are exact in float64, including 2^63 and 2^64.
 var integerBounds = [...]struct{ lower, upper float64 }{
-	reflect.Int8:   {-1 << 7, 1 << 7},
-	reflect.Int16:  {-1 << 15, 1 << 15},
-	reflect.Int32:  {-1 << 31, 1 << 31},
-	reflect.Int64:  {-1 << 63, 1 << 63},
-	reflect.Uint8:  {0, 1 << 8},
-	reflect.Uint16: {0, 1 << 16},
-	reflect.Uint32: {0, 1 << 32},
-	reflect.Uint64: {0, 1 << 64},
+	reflect.Int:     {-1 << (strconv.IntSize - 1), 1 << (strconv.IntSize - 1)},
+	reflect.Int8:    {-1 << 7, 1 << 7},
+	reflect.Int16:   {-1 << 15, 1 << 15},
+	reflect.Int32:   {-1 << 31, 1 << 31},
+	reflect.Int64:   {-1 << 63, 1 << 63},
+	reflect.Uint:    {0, 1 << strconv.IntSize},
+	reflect.Uint8:   {0, 1 << 8},
+	reflect.Uint16:  {0, 1 << 16},
+	reflect.Uint32:  {0, 1 << 32},
+	reflect.Uint64:  {0, 1 << 64},
+	reflect.Uintptr: {0, math.Ldexp(1, reflect.TypeFor[uintptr]().Bits())},
 }
 
 func floatFitsInteger(kind reflect.Kind, n float64) bool {
@@ -276,10 +280,6 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 	poType := po.Type()
 	valueType := value.Type()
 	if poType != valueType {
-		switch poType.Kind() {
-		case reflect.Int, reflect.Uint, reflect.Uintptr:
-			return fmt.Errorf("cannot read %v into %v: its size depends on the platform, use a fixed-size integer type", valueType, poType)
-		}
 		if valueType.Kind() == reflect.String && poType.Kind() == reflect.Slice && poType.Elem().Kind() == reflect.Uint8 {
 			value = reflect.ValueOf([]byte(value.String()))
 		} else if !valueType.ConvertibleTo(poType) || (poType.Kind() == reflect.String && (value.CanInt() || value.CanUint())) {
