@@ -230,6 +230,29 @@ func Unmarshal(tableMap *map[string]*layout.Table, bgn, end int, dstInterface an
 		}
 	}
 
+	// Collection columns build the same row, slice, and map records as their siblings.
+	for path, r := range variantReconstructors {
+		if r.MetadataTable == nil {
+			continue
+		}
+		rl, err := schemaHandler.MaxRepetitionLevel(common.StrToPath(path))
+		if err != nil {
+			return err
+		}
+		if rl == 0 {
+			continue
+		}
+		r.elementLevel = rl
+		table, err := r.collectionTable(tableBgn, tableEnd)
+		if err != nil {
+			return fmt.Errorf("reconstruct %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, path), err)
+		}
+		if err := state.processTable(root, prefixIndex, table, 0, len(table.Values)); err != nil {
+			return err
+		}
+		delete(variantReconstructors, path)
+	}
+
 	if err := processVariantReconstruction(variantReconstructors, root, prefixPath, tableBgn, tableEnd, state.sliceRecords); err != nil {
 		return fmt.Errorf("reconstruct variants: %w", err)
 	}

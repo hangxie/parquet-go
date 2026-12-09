@@ -12,6 +12,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
+	"github.com/hangxie/parquet-go/v3/types"
 )
 
 func setByteSliceValue(po reflect.Value, val any) (bool, error) {
@@ -321,6 +322,11 @@ func (s *unmarshalState) processValue(root reflect.Value, prefixIndex int, tc *t
 			return fmt.Errorf("invalid reflect value encountered during unmarshal")
 		}
 
+		if index == len(tc.path)-1 && po.Kind() != reflect.Slice {
+			if variant, ok := val.(types.Variant); ok {
+				return assignVariantToTarget(po, variant)
+			}
+		}
 		var done bool
 		var err error
 		switch po.Type().Kind() {

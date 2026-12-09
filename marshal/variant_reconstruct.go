@@ -15,12 +15,14 @@ import (
 // It collects related tables (metadata, value, typed_value) and reconstructs full
 // Variant values row by row.
 type variantReconstructor struct {
+	children         map[string]map[string][]*layout.Table
+	elementLevel     int32                     // repetition level separating occurrences of the enclosing VARIANT
 	Path             string                    // Path of the variant group
 	Info             *schema.VariantSchemaInfo // Schema info for this variant
 	MetadataTable    *layout.Table             // metadata column (always present)
 	ValueTable       *layout.Table             // value column (may be nil if fully shredded)
 	TypedValueTables []*layout.Table           // typed_value columns (legacy, kept for tests)
-	tableMap         *map[string]*layout.Table // map of all tables for recursive lookup
+	tableMap         *map[string]*layout.Table // leaf columns beneath this VARIANT
 	SchemaHandler    *schema.SchemaHandler     // Schema handler for path resolution
 }
 
@@ -31,11 +33,12 @@ func newVariantReconstructor(
 	tableMap *map[string]*layout.Table,
 	sh *schema.SchemaHandler,
 ) *variantReconstructor {
+	leaves := make(map[string]*layout.Table)
 	r := &variantReconstructor{
 		Path:          path,
 		Info:          info,
 		SchemaHandler: sh,
-		tableMap:      tableMap,
+		tableMap:      &leaves,
 	}
 
 	// Find metadata table
@@ -53,14 +56,16 @@ func newVariantReconstructor(
 		}
 	}
 
-	// Find all typed_value leaf tables (kept for test compatibility)
+	// Index only this VARIANT's leaves for recursive child lookups.
 	for tableName, table := range *tableMap {
-		if !strings.HasPrefix(tableName, path+common.ParGoPathDelimiter) || tableName == metadataPath || (valuePath != "" && tableName == valuePath) {
+		relPath, ok := strings.CutPrefix(tableName, path+common.ParGoPathDelimiter)
+		if !ok {
 			continue
 		}
-
-		// Also skip if it looks like metadata or value by name (safety/robustness)
-		relPath := strings.TrimPrefix(tableName, path+common.ParGoPathDelimiter)
+		leaves[tableName] = table
+		if tableName == metadataPath || tableName == valuePath {
+			continue
+		}
 		if strings.EqualFold(relPath, "Metadata") || strings.EqualFold(relPath, "Value") {
 			continue
 		}
@@ -71,10 +76,35 @@ func newVariantReconstructor(
 	return r
 }
 
-// getValueAtRow returns the value from a table at the given row index.
-// It handles definition levels to return nil for missing values.
-// getValueAtRow returns the value from a table at the given row index.
-// It handles repeated fields by returning a slice of values.
+// collectionTable reconstructs a logical column with one value per metadata occurrence.
+func (r *variantReconstructor) collectionTable(begins, ends map[string]int) (*layout.Table, error) {
+	meta := r.MetadataTable
+	name := common.PathToStr(meta.Path)
+	first, last := begins[name], ends[name]
+	table := &layout.Table{
+		Path:             common.StrToPath(r.Path),
+		DefinitionLevels: meta.DefinitionLevels[first:last],
+		RepetitionLevels: meta.RepetitionLevels[first:last],
+		Values:           make([]any, last-first),
+	}
+	window := r.newElementWindow(r.Path, begins)
+	for i, rl := range table.RepetitionLevels {
+		if err := window.advance(rl, r.elementLevel, ends); err != nil {
+			return nil, err
+		}
+		value, err := r.Reconstruct(0, window.start, window.stop)
+		if err != nil {
+			return nil, err
+		}
+		table.Values[i] = value
+	}
+	if err := window.finish(ends); err != nil {
+		return nil, err
+	}
+	return table, nil
+}
+
+// getValueAtRow reads a row or a single enclosing VARIANT, collecting values repeated within it.
 func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, tableBgn, tableEnd map[string]int) (any, error) {
 	if table == nil {
 		return nil, nil
@@ -91,7 +121,7 @@ func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, ta
 	currentRow := -1
 	var values []any
 	for i := bgn; i < end; i++ {
-		if table.RepetitionLevels[i] == 0 {
+		if table.RepetitionLevels[i] <= r.elementLevel {
 			currentRow++
 		}
 		if currentRow < rowIdx {
@@ -117,16 +147,11 @@ func (r *variantReconstructor) getValueAtRow(table *layout.Table, rowIdx int, ta
 	}
 
 	// Check if the field is repeated in the schema
-	isRepeated := false
 	maxRL, err := r.SchemaHandler.MaxRepetitionLevel(table.Path)
 	if err != nil {
 		return nil, fmt.Errorf("max repetition level for %v: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 	}
-	if maxRL > 0 {
-		isRepeated = true
-	}
-
-	if isRepeated {
+	if maxRL > r.elementLevel {
 		return values, nil
 	}
 	return values[0], nil
@@ -164,7 +189,7 @@ func (r *variantReconstructor) reconstructVariantGroup(
 	}
 
 	isRepeated := (metadataSet && len(metadataValues) > 1) || (valueSet && len(valueValues) > 1) || (typedValueSet && len(typedValueValues) > 1)
-	if !isRepeated {
+	if !isRepeated && r.elementLevel == 0 {
 		isRepeated, err = r.isChildTablesRepeated(childTables)
 		if err != nil {
 			return nil, fmt.Errorf("check child repeatedness: %w", err)
@@ -203,6 +228,9 @@ func (r *variantReconstructor) reconstructValue(pathPrefix string, rowIdx int, t
 
 	idx, ok := r.SchemaHandler.MapIndex[pathPrefix]
 	if ok && isListColumn(r.SchemaHandler.SchemaElements[idx]) {
+		if r.elementLevel > 0 {
+			return r.reconstructArray(pathPrefix, tableBgn, tableEnd, metadata)
+		}
 		return r.reconstructValue(pathPrefix+common.ParGoPathDelimiter+"List", rowIdx, tableBgn, tableEnd, metadata)
 	}
 

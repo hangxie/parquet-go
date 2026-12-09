@@ -1608,3 +1608,43 @@ func TestJSONConstructorHonorsCancellationDuringSchemaOpen(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "clone file reader")
 }
+
+func TestRoundTripVariantCollections(t *testing.T) {
+	type item struct {
+		ID int32 `parquet:"name=id, type=INT32"`
+		V  *any  `parquet:"name=v, type=VARIANT"`
+	}
+	type row struct {
+		Optional *any            `parquet:"name=optional, type=VARIANT"`
+		Repeated []any           `parquet:"name=repeated, type=VARIANT, repetitiontype=REPEATED"`
+		Groups   []item          `parquet:"name=groups, repetitiontype=REPEATED"`
+		Items    []item          `parquet:"name=items, type=LIST"`
+		List     []*any          `parquet:"name=values, type=LIST, valuetype=VARIANT"`
+		Map      map[string]*any `parquet:"name=mapping, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=VARIANT"`
+	}
+	var null any
+	var value any = "x"
+	rows := []row{
+		{Items: []item{}, List: []*any{}, Map: map[string]*any{}},
+		{&null, []any{nil, []any{"x"}}, []item{{1, &null}, {2, &value}}, []item{{3, nil}, {4, &null}}, []*any{nil, &null, &value}, map[string]*any{"absent": nil, "null": &null, "value": &value}},
+		{&value, []any{"last"}, []item{{5, nil}}, []item{{6, &value}}, []*any{&null}, map[string]*any{"last": &value}},
+	}
+	var buf bytes.Buffer
+	ctx := t.Context()
+	pw, err := writer.NewParquetWriterFromWriterWithContext(ctx, &buf, new(row))
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NoError(t, pw.WriteWithContext(ctx, r))
+	}
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	for _, size := range []int{1, len(rows)} {
+		pr, err := NewParquetReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes()), new(row), WithNP(1))
+		require.NoError(t, err)
+		for i := 0; i < len(rows); i += size {
+			got := make([]row, size)
+			require.NoError(t, pr.ReadWithContext(ctx, &got))
+			require.Equal(t, rows[i:i+size], got)
+		}
+		require.NoError(t, pr.ReadStop())
+	}
+}

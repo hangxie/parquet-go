@@ -21,9 +21,6 @@ func processVariantReconstruction(variantReconstructors map[string]*variantRecon
 			return err
 		}
 		last := len(path) - 1
-		if ctx.repetitionLevels[last] > 0 {
-			return fmt.Errorf("cannot reconstruct repeated VARIANT at %s", columnpath.FromInternal(reconstructor.SchemaHandler.InPathToExPath, variantPath))
-		}
 		expandRootForVariants(root, len(rowLevels), sliceRecords)
 		prefixIndex := common.PathStrIndex(prefixPath)
 

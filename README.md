@@ -442,15 +442,9 @@ Full and partial reads preserve whether an optional group containing a VARIANT i
 | Present, encodes null | Pointer to a nil interface | Pointer to the encoded null |
 | Present, encodes a non-null value | Pointer to the decoded value | Pointer to the encoded value |
 
-Row reads return an error for these VARIANT layouts.
+An optional `*any` field uses the same mapping on write. A nil pointer omits the VARIANT, and a pointer to a nil interface writes a present VARIANT encoding null.
 
-- A directly REPEATED VARIANT field
-- A REPEATED group with a VARIANT field
-- A LIST of structs with a VARIANT field
-- A LIST of VARIANT elements
-- A MAP with VARIANT values
-
-Element-wise reconstruction is tracked in [#693](https://github.com/hangxie/parquet-go/issues/693).
+Readers and writers support directly REPEATED VARIANT fields, VARIANT fields inside repeated groups and LIST elements, LISTs of VARIANTs, and MAPs with VARIANT values. Each element or map entry holds its own VARIANT, which can itself contain an array or object. When a VARIANT stores its array in a shredded `typed_value` LIST, the reader preserves empty arrays, null elements, and nested array boundaries.
 
 Local-file readers share one file handle across column readers, allowing wide files to be read without a file descriptor per column. See [source reader lifetimes](source/README.md#reader-lifetimes) for ownership and backend differences. Swift readers use a bounded pool of independent streams; see [Swift stream limits](#swift-stream-limits) for configuration and throughput trade-offs.
 

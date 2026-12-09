@@ -566,22 +566,34 @@ func TestUnmarshalRepeatedVariant(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		row  any
-		path string
+		next any
 	}{
-		{"repeated group", repeatedGroup{items}, "l.v"},
-		{"list of groups", listGroup{items}, "l.list.element.v"},
-		{"repeated variant", repeated{values}, "v"},
-		{"list of variants", list{values}, "l.list.element"},
-		{"map of variants", mapping{map[string]any{"one": "a", "two": "b"}}, "m.key_value.value"},
+		{"repeated group", repeatedGroup{items}, repeatedGroup{[]item{{3, "c"}}}},
+		{"list of groups", listGroup{items}, listGroup{[]item{{3, "c"}}}},
+		{"repeated variant", repeated{values}, repeated{[]any{[]any{"c"}}}},
+		{"list of variants", list{values}, list{[]any{"c"}}},
+		{"map of variants", mapping{map[string]any{"one": "a", "two": "b"}}, mapping{map[string]any{"three": "c"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rowType := reflect.TypeOf(tc.row)
 			sh, err := schema.NewSchemaHandlerFromStruct(reflect.New(rowType).Interface())
 			require.NoError(t, err)
-			tables, err := Marshal([]any{reflect.Zero(rowType).Interface(), tc.row}, sh)
+			rows := []any{reflect.Zero(rowType).Interface(), tc.row, tc.next}
+			tables, err := Marshal(rows, sh)
 			require.NoError(t, err)
-			dst := reflect.New(reflect.SliceOf(rowType)).Interface()
-			require.ErrorContains(t, Unmarshal(tables, 0, 2, dst, sh, ""), "cannot reconstruct repeated VARIANT at "+tc.path)
+			for _, bounds := range [][2]int{{0, 3}, {0, 1}, {1, 2}, {2, 3}} {
+				dst := reflect.New(reflect.SliceOf(rowType))
+				require.NoError(t, Unmarshal(tables, bounds[0], bounds[1], dst.Interface(), sh, ""))
+				result := dst.Elem()
+				require.Equal(t, bounds[1]-bounds[0], result.Len())
+				for i := range result.Len() {
+					if i+bounds[0] == 0 {
+						require.Empty(t, result.Index(i).Field(0).Interface())
+					} else {
+						require.Equal(t, rows[i+bounds[0]], result.Index(i).Interface())
+					}
+				}
+			}
 		})
 	}
 }
@@ -662,4 +674,71 @@ func TestUnmarshalDirectVariantColumn(t *testing.T) {
 			require.Equal(t, tc.want, tc.dst)
 		})
 	}
+}
+
+func TestOptionalVariantPointerRoundTrip(t *testing.T) {
+	type group struct {
+		V *any `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+	}
+	type row struct {
+		V *any   `parquet:"name=v, type=VARIANT, repetitiontype=OPTIONAL"`
+		G *group `parquet:"name=g"`
+	}
+	var null any
+	var value any = "x"
+	rows := []row{{}, {G: &group{}}, {&null, &group{&value}}, {&value, &group{&null}}}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	tables, err := Marshal([]any{rows[0], rows[1], rows[2], rows[3]}, sh)
+	require.NoError(t, err)
+	var got []row
+	require.NoError(t, Unmarshal(tables, 0, len(rows), &got, sh, ""))
+	require.Equal(t, rows, got)
+}
+
+func TestUnmarshalVariantCollectionAlignment(t *testing.T) {
+	type row struct {
+		V []any `parquet:"name=v, type=VARIANT, repetitiontype=REPEATED"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name   string
+		levels []int32
+		want   string
+	}{
+		{"missing value", []int32{0}, "misaligned"},
+		{"extra value", []int32{0, 1, 1}, "misaligned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tables, err := Marshal([]any{row{[]any{"a", "b"}}}, sh)
+			require.NoError(t, err)
+			table := (*tables)[sh.PathMap.Children["V"].Children["Value"].Path]
+			table.Values = make([]any, len(tc.levels))
+			table.DefinitionLevels = make([]int32, len(tc.levels))
+			table.RepetitionLevels = tc.levels
+			var dst []row
+			require.ErrorContains(t, Unmarshal(tables, 0, 1, &dst, sh, ""), tc.want)
+		})
+	}
+}
+
+func TestUnmarshalVariantCollectionErrors(t *testing.T) {
+	type row struct {
+		V []any `parquet:"name=v, type=VARIANT, repetitiontype=REPEATED"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	tables, err := Marshal([]any{row{[]any{"a"}}}, sh)
+	require.NoError(t, err)
+	var missingField []struct{}
+	require.ErrorContains(t, Unmarshal(tables, 0, 1, &missingField, sh, ""), "field \"V\" not found")
+	var dst []row
+	pm := sh.PathMap.Children["V"]
+	(*tables)[pm.Children["Value"].Path].Values[0] = 42
+	require.ErrorContains(t, Unmarshal(tables, 0, 1, &dst, sh, ""), "unexpected value type")
+	delete(sh.MapIndex, pm.Path)
+	require.ErrorContains(t, Unmarshal(tables, 0, 1, &dst, sh, ""), "name not in schema")
+	delete(*tables, pm.Children["Metadata"].Path)
+	require.NoError(t, Unmarshal(tables, 0, 1, &dst, sh, ""))
 }
