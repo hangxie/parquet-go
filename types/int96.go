@@ -30,6 +30,11 @@ const int96ByteLength = 12
 // INT96ToTime converts INT96 binary data to time.Time with error handling.
 // Returns an error if the input is shorter than 12 bytes.
 func INT96ToTime(int96 string) (time.Time, error) {
+	return DecodeINT96(int96)
+}
+
+// DecodeINT96 converts an INT96 string or byte slice to time.Time using its first 12 bytes.
+func DecodeINT96[T ~string | ~[]byte](int96 T) (time.Time, error) {
 	if len(int96) < int96ByteLength {
 		return time.Time{}, fmt.Errorf("INT96 data too short: got %d bytes, need %d", len(int96), int96ByteLength)
 	}
@@ -109,6 +114,6 @@ func convertINT96Value(val any) (any, error) {
 	// That check is strictly stronger than INT96ToTime's, so its error cannot fire;
 	// TestINT96ToTimeAcceptsEveryTwelveByteValue pins it, since dropping a live error
 	// here would read as a silent -4713-11-24 rather than as a report.
-	t, _ := INT96ToTime(string(b))
+	t, _ := DecodeINT96(b)
 	return t.Format("2006-01-02T15:04:05.000000000Z"), nil
 }

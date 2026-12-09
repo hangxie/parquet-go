@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -21,9 +22,9 @@ func TestSchemaCopier(t *testing.T) {
 			Vals [][]byte `parquet:"name=vals, type=BYTE_ARRAY, repetitiontype=REPEATED"`
 		}
 		src := row{Vals: [][]byte{[]byte("a")}}
-		got := newCopier(t, new(row)).copyRow(src).(row)
+		got := newCopier(t, new(row)).copyRow(src)
 		src.Vals[0][0] = 'x'
-		require.Equal(t, row{Vals: [][]byte{[]byte("a")}}, got)
+		require.Equal(t, []string{"a"}, reflect.ValueOf(got).Field(0).Interface())
 	})
 
 	t.Run("untagged-fields-are-shared", func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestSchemaCopier(t *testing.T) {
 		src := map[string]any{"Name": name, "Other": []byte("b")}
 		got := newCopier(t, new(row)).copyRow(src).(map[string]any)
 		name[0] = 'x'
-		require.Equal(t, map[string]any{"Name": []byte("a")}, got)
+		require.Equal(t, map[string]any{"Name": "a"}, got)
 	})
 
 	t.Run("plain-row-unchanged", func(t *testing.T) {
@@ -86,7 +87,9 @@ func TestSchemaCopier(t *testing.T) {
 		src := map[string]any{"Inner": inner{V: v}, "Flat": flat{N: 1}, "Opt": nil}
 		got := newCopier(t, new(row)).copyRow(src).(map[string]any)
 		v[0] = 'x'
-		require.Equal(t, map[string]any{"Inner": inner{V: []byte("a")}, "Flat": flat{N: 1}, "Opt": nil}, got)
+		require.Equal(t, "a", reflect.ValueOf(got["Inner"]).Field(0).String())
+		require.Equal(t, flat{N: 1}, got["Flat"])
+		require.Nil(t, got["Opt"])
 		require.Nil(t, newCopier(t, new(row)).copyRow(map[string]any(nil)))
 	})
 
@@ -141,5 +144,69 @@ func TestSchemaCopier(t *testing.T) {
 		_ = pw.copyRow(row{ID: 1})
 		require.NotSame(t, first, pw.rowCopier)
 		require.Same(t, pw.SchemaHandler, pw.rowCopier.sh)
+	})
+}
+
+type printableBytes []byte
+
+func (b printableBytes) String() string { return string(b) }
+
+func TestSchemaCopierPreservesFieldContracts(t *testing.T) {
+	type row struct {
+		ID  int32  `parquet:"name=id,type=INT32"`
+		Raw []byte `parquet:"name=raw,type=BYTE_ARRAY"`
+	}
+	sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+	require.NoError(t, err)
+	sc := newSchemaCopier(sh)
+	raw := printableBytes("abc")
+	projected := reflect.ValueOf(sc.copyRow(struct {
+		ID  int32
+		Raw fmt.Stringer
+	}{42, raw}))
+	asMap := sc.copyRow(map[string][]byte{"Raw": raw}).(map[string][]byte)
+	asStruct := reflect.ValueOf(sc.copyRow(row{42, raw}))
+	raw[0] = 'z'
+	require.Equal(t, "abc", projected.FieldByName("Raw").Interface().(fmt.Stringer).String())
+	require.Equal(t, []byte("abc"), asMap["Raw"])
+	require.Equal(t, int32(42), asStruct.FieldByName("ID").Interface())
+	require.Equal(t, "abc", asStruct.FieldByName("Raw").Interface())
+}
+
+func TestSchemaCopierFiltersFieldsWhenPreservingTypes(t *testing.T) {
+	type payload struct {
+		Data    []byte            `parquet:"name=data,type=BYTE_ARRAY"`
+		Labels  map[string][]byte `parquet:"name=labels,type=MAP,keytype=BYTE_ARRAY,valuetype=BYTE_ARRAY"`
+		Ignored any
+	}
+	ignored := new(int)
+	t.Run("struct map key", func(t *testing.T) {
+		type key struct {
+			ID      int32 `parquet:"name=id,type=INT32"`
+			Ignored any
+		}
+		type row struct {
+			M map[key]int32 `parquet:"name=m,type=MAP,valuetype=INT32"`
+		}
+		sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+		require.NoError(t, err)
+		k := key{ID: 17, Ignored: ignored}
+		src := row{map[key]int32{k: 42}}
+		got := newSchemaCopier(sh).copyRow(src).(row)
+		require.Equal(t, int32(42), got.M[k], "the ignored pointer is part of Go key identity")
+	})
+	t.Run("concrete map row", func(t *testing.T) {
+		type row struct {
+			P payload `parquet:"name=p"`
+		}
+		sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+		require.NoError(t, err)
+		src := map[string]payload{"P": {Data: []byte("abc"), Labels: map[string][]byte{"x": []byte("y")}, Ignored: ignored}}
+		got := newSchemaCopier(sh).copyRow(src).(map[string]payload)
+		src["P"].Data[0] = 'z'
+		src["P"].Labels["x"][0] = 0
+		require.Equal(t, []byte("y"), got["P"].Labels["x"])
+		require.Equal(t, []byte("abc"), got["P"].Data)
+		require.Same(t, ignored, got["P"].Ignored)
 	})
 }

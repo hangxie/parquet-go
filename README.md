@@ -201,6 +201,7 @@ Common writer options:
 
 Common reader options:
 
+- `reader.WithByteSlices`
 - `reader.WithNP`
 - `reader.WithCaseInsensitive`
 - `reader.WithCRCMode`
@@ -219,7 +220,7 @@ Each reader limit defaults to 256 MB. Parquet allows larger pages and values. If
 - **Configuration.** Set a positive byte count or use `-1` to disable that limit. The reader rejects `0` and values below `-1`. Keep limits enabled for untrusted files.
 - **Page headers.** If decompressed output exceeds the size declared in the header, the reader rejects the page as invalid. This check also applies when the configured limit is disabled.
 - **Streaming decompression.** Gzip, Brotli, and framed LZ4 normally read one byte past the effective limit to detect excess output. With an unlimited effective size or an effective size of `math.MaxInt64`, they read directly to EOF. At `math.MaxInt64`, adding one would overflow.
-- **Page inspection.** Methods that read page bodies, such as `ReadDictionaryPageValues`, enforce the limits. `GetAllPageHeaders` and `GetFirstDataPageHeader` skip plaintext bodies and check only encrypted page lengths.
+- **Page inspection.** Methods that read page bodies, such as `ReadDictionaryPageValues`, enforce the limits. For a `FIXED_LEN_BYTE_ARRAY` dictionary with zero entries, inspection requires an empty uncompressed body. `GetAllPageHeaders` and `GetFirstDataPageHeader` skip plaintext bodies and check only encrypted page lengths.
 - **Column chunks with no pages.** The reader uses the footer row count to synthesize null rows. Disabling `reader.WithMaxPageSize` keeps the default cap on those rows.
 - **Footer and page indexes.** The reader rejects a footer, column index, or offset index whose length runs past the end of the file, before reading it. No option disables this check. The reader skips it only when the source cannot report the file size, such as an S3 object whose HEAD response has no `Content-Length`.
 
@@ -317,7 +318,8 @@ Readers check footer tree completeness even when a struct, JSON schema, or schem
 - `PARGO_PREFIX_` is reserved and should not be used as a field prefix.
 - Column paths separate their components with `common.ParGoPathDelimiter` (`\x01`); build a path with `common.PathToStr`. `.` is an ordinary character in a field name, never a separator, so a name may contain `.` (it stays a single path component). This applies to every path-taking API, including `ParquetReader.ReadPartial`, `ReadColumnByPath`, `SkipRowsByPath`, `BloomFilterCheck`, `BloomFilterSize`, `reader.WithColumnKey`, and `writer.WithColumnEncrypted`.
 - Column errors use external Parquet names joined by dots, quoting empty names and names containing whitespace, dots, double quotes, or backslashes. Non-printable characters and invalid UTF-8 bytes appear as Go string escapes inside quotes. For example, `customer.id` identifies the field `id` inside `customer`, while `"customer.id"` identifies a single field with a literal dot in its name.
-- Arrow `Float16` fields are written as `FIXED_LEN_BYTE_ARRAY` with `length=2` and `logicaltype=FLOAT16`; generic Parquet reads expose them as raw two-byte strings. Use `types.ConvertFloat16LogicalValue` when a `float32` value is needed. FLOAT16 statistics and column indexes use the Parquet FLOAT16 total ordering.
+- Arrow `FixedSizeBinary` fields use `FIXED_LEN_BYTE_ARRAY` with the Arrow byte width.
+- Arrow `Float16` fields are written as `FIXED_LEN_BYTE_ARRAY` with `length=2` and `logicaltype=FLOAT16`; generic Parquet reads expose them as raw two-byte strings by default. Use `types.ConvertFloat16LogicalValue` when a `float32` value is needed. FLOAT16 statistics and column indexes use the Parquet FLOAT16 total ordering.
 - `UNKNOWN` columns represent always-null columns per the Parquet spec. The Go field must be `*int32` with `repetitiontype=OPTIONAL`. The writer rejects any non-nil value with an error. For a well-formed file every read returns `nil`; a malformed file that stores a non-null INT32 value in an UNKNOWN column will have that value returned as-is.
 
 ## Type System
@@ -389,14 +391,18 @@ When reading into typed fields:
 
 ### string versus []byte
 
-The Go type above is what a byte-backed column is *represented* as: every `BYTE_ARRAY` and `FIXED_LEN_BYTE_ARRAY` value decodes to a `string`, which holds arbitrary bytes and is not assumed to be text. A typed struct is freer, and which representation each API accepts or produces is fixed:
+By default, `BYTE_ARRAY`, `FIXED_LEN_BYTE_ARRAY`, and `INT96` decode to Go strings, which can hold arbitrary bytes. Typed struct fields can also use byte slices.
 
 | API | `string` | `[]byte` | Named type of either |
 | --- | --- | --- | --- |
 | Typed writer field | yes | yes | yes, from v3.9.0 for a named `[]byte` |
 | Typed reader destination | yes | yes | yes |
-| Schema-inferred row, column and dictionary inspection | produced | no | no |
+| Schema-inferred row, column and dictionary inspection | default | with `reader.WithByteSlices(true)` | no |
 | Map key | yes | no, Go map keys must be comparable | a named `string` only |
+
+`reader.WithByteSlices(true)` also applies to `INT96` and to bounds returned by `pr.DecodeStatisticsMinMax`. Each returned slice can be modified independently. Inferred MAP keys remain comparable, and explicit Go destinations keep their declared types.
+
+`types.DecodeINT96`, `types.FormatInterval`, and `types.FormatDecimalBytes` accept strings, byte slices, and named forms of either. The v3 helpers `types.INT96ToTime(string)`, `types.IntervalToString([]byte)`, and `types.DECIMAL_BYTE_ARRAY_ToString([]byte, int, int)` retain their original signatures.
 
 At a byte-backed primitive column, `marshal.ConvertToJSONFriendly` treats a `[]byte` as one value, including each element of a legacy `repetitiontype=REPEATED` column. At a `LIST` column it treats the bytes as list elements. The typed writer always treats `[]byte` as a primitive value and requires a slice of the declared element type for a `LIST`.
 

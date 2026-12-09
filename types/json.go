@@ -16,10 +16,8 @@ import (
 // returned with it is still a rendering, so a caller can carry on with what
 // ConvertToJSONType would have produced. A nil value renders as nil.
 //
-// Raw mode reports one case interpreted mode does not, since it promises the value writes
-// back as it was read: a FIXED_LEN_BYTE_ARRAY whose width is not the schema element's
-// type_length, which a column annotated as text is the exception to, being carried verbatim
-// and measured in neither mode. The Reading Values section of the README has the rest.
+// Both modes report FIXED_LEN_BYTE_ARRAY values whose width differs from type_length.
+// Text-annotated columns carry the value verbatim and skip the width check.
 func ConvertValue(val any, se *parquet.SchemaElement, opts ...ValueOption) (any, error) {
 	cfg := resolveValueConfig(opts)
 	// Only a Go integer of another kind than the column's takes the longer way round.

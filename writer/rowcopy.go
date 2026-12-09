@@ -145,7 +145,7 @@ func mapCopier(t reflect.Type, key, elem copier) copier {
 		}
 		out := reflect.MakeMapWithSize(t, src.Len())
 		// SetMapIndex copies each entry in, so one pair of holders serves the whole map.
-		k, v := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
+		k, v := reflect.New(src.Type().Key()).Elem(), reflect.New(src.Type().Elem()).Elem()
 		kc, vc := k, v
 		if key != nil {
 			kc = reflect.New(t.Key()).Elem()

@@ -10,14 +10,20 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 )
 
+// IntervalToString formats a 12-byte Parquet INTERVAL as months, days and seconds.
 func IntervalToString(interval []byte) string {
+	return FormatInterval(interval)
+}
+
+// FormatInterval formats a 12-byte INTERVAL string or byte slice, returning an empty string for any other length.
+func FormatInterval[T ~string | ~[]byte](interval T) string {
 	if len(interval) != 12 {
 		return ""
 	}
 
-	months := binary.LittleEndian.Uint32(interval[0:4])
-	days := binary.LittleEndian.Uint32(interval[4:8])
-	milliseconds := binary.LittleEndian.Uint32(interval[8:12])
+	months := binary.LittleEndian.Uint32([]byte(interval[0:4]))
+	days := binary.LittleEndian.Uint32([]byte(interval[4:8]))
+	milliseconds := binary.LittleEndian.Uint32([]byte(interval[8:12]))
 
 	// Convert milliseconds to seconds with decimals
 	seconds := float64(milliseconds) / 1000.0

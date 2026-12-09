@@ -1112,3 +1112,29 @@ func TestWriteArrowCopiesStringBuffers(t *testing.T) {
 	require.NoError(t, pr.Read(&got))
 	require.Equal(t, []record{{"abc"}, {"def"}}, got)
 }
+
+func TestArrowWriterFixedSizeBinary(t *testing.T) {
+	ctx := t.Context()
+	dt := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	s := arrow.NewSchema([]arrow.Field{{Name: "payload", Type: dt, Nullable: true}}, nil)
+	builder := array.NewFixedSizeBinaryBuilder(memory.NewGoAllocator(), dt)
+	defer builder.Release()
+	builder.Append([]byte{0, 255, 1})
+	builder.AppendNull()
+	col := builder.NewArray()
+	defer col.Release()
+	batch := array.NewRecordBatch(s, []arrow.Array{col}, 2)
+	defer batch.Release()
+	var buf bytes.Buffer
+	w, err := NewArrowWriterFromWriterWithContext(ctx, s, &buf)
+	require.NoError(t, err)
+	require.NoError(t, w.WriteArrowWithContext(ctx, batch))
+	require.NoError(t, w.WriteStopWithContext(ctx))
+	r, err := reader.NewParquetColumnReaderWithContext(ctx, buffer.NewBufferReaderFromBytesNoAlloc(buf.Bytes()))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, r.ReadStopWithContext(ctx)) }()
+	require.Equal(t, int32(3), r.Footer.Schema[1].GetTypeLength())
+	values, _, _, err := r.ReadColumnByIndexWithContext(ctx, 0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []any{string([]byte{0, 255, 1}), nil}, values)
+}

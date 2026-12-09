@@ -118,7 +118,7 @@ func (pr *ParquetReader) ReadDictionaryPageValuesWithContext(ctx context.Context
 		return nil, fmt.Errorf("decode dictionary page: %w", err)
 	}
 
-	return values, nil
+	return pr.inspectionValues(values), nil
 }
 
 // ReadDictionaryPageValuesInColumn reads and decodes dictionary page values
@@ -172,11 +172,18 @@ func (pr *ParquetReader) ReadDictionaryPageValuesInColumnWithContext(ctx context
 		return nil, fmt.Errorf("read page data: %w", err)
 	}
 
-	values, err := DecodeDictionaryPage(data, pageHeader, column.MetaData.GetType())
+	physicalType := column.MetaData.GetType()
+	var width int32
+	if physicalType == parquet.Type_FIXED_LEN_BYTE_ARRAY {
+		if se := fileLeaf(pr.Footer, colIndex); se != nil {
+			width = se.GetTypeLength()
+		}
+	}
+	values, err := decodeDictionaryPage(data, pageHeader, physicalType, width)
 	if err != nil {
 		return nil, fmt.Errorf("decode dictionary page: %w", err)
 	}
-	return values, nil
+	return pr.inspectionValues(values), nil
 }
 
 // pageInspectionDecryptor builds a PageDecryptor when the column is encrypted
