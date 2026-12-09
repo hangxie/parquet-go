@@ -98,6 +98,10 @@ func ReadPageData(pFile io.ReadSeeker, offset int64, pageHeader *parquet.PageHea
 // DecodeDictionaryPage decodes the values from a dictionary page
 // The data should be uncompressed page data
 func DecodeDictionaryPage(data []byte, pageHeader *parquet.PageHeader, physicalType parquet.Type) ([]interface{}, error) {
+	return decodeDictionaryPage(data, pageHeader, physicalType, 0)
+}
+
+func decodeDictionaryPage(data []byte, pageHeader *parquet.PageHeader, physicalType parquet.Type, expectedWidth int32) ([]any, error) {
 	dictHeader := pageHeader.DictionaryPageHeader
 	if dictHeader == nil {
 		return nil, fmt.Errorf("missing dictionary page header")
@@ -109,8 +113,19 @@ func DecodeDictionaryPage(data []byte, pageHeader *parquet.PageHeader, physicalT
 	}
 
 	numValues := dictHeader.NumValues
+	if physicalType == parquet.Type_FIXED_LEN_BYTE_ARRAY && numValues == 0 && len(data) != 0 {
+		return nil, fmt.Errorf("invalid fixed-width dictionary: %d bytes for 0 entries", len(data))
+	}
+	var width int
+	if physicalType == parquet.Type_FIXED_LEN_BYTE_ARRAY && numValues > 0 {
+		// PLAIN dictionary entries have no length prefix or padding.
+		width = len(data) / int(numValues)
+		if width == 0 || len(data)%int(numValues) != 0 || expectedWidth > 0 && width != int(expectedWidth) {
+			return nil, fmt.Errorf("invalid fixed-width dictionary: %d bytes for %d entries", len(data), numValues)
+		}
+	}
 	bytesReader := bytes.NewReader(data)
-	values, err := encoding.ReadPlain(bytesReader, physicalType, uint64(numValues), 0)
+	values, err := encoding.ReadPlain(bytesReader, physicalType, uint64(numValues), uint64(width))
 	if err != nil {
 		return nil, fmt.Errorf("decode dictionary values: %w", err)
 	}

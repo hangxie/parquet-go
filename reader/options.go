@@ -29,6 +29,11 @@ func WithNP(np int64) ReaderOption {
 	return readerOptionFunc(func(pr *ParquetReader) { pr.np = np })
 }
 
+// WithByteSlices returns byte-backed values as []byte in inferred rows, columns and dictionaries. Map keys remain comparable.
+func WithByteSlices(enabled bool) ReaderOption {
+	return readerOptionFunc(func(pr *ParquetReader) { pr.byteSlices = enabled })
+}
+
 // WithCaseInsensitive enables case-insensitive schema matching.
 func WithCaseInsensitive(enabled bool) ReaderOption {
 	return readerOptionFunc(func(pr *ParquetReader) { pr.caseInsensitive = enabled })

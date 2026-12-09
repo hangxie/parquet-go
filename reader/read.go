@@ -45,7 +45,7 @@ func (pr *ParquetReader) ReadByNumberWithContext(ctx context.Context, maxReadNum
 
 	var err error
 	if pr.ObjType == nil {
-		if pr.ObjType, err = pr.SchemaHandler.GetType(pr.SchemaHandler.GetRootInName()); err != nil {
+		if pr.ObjType, err = pr.inferredType(pr.SchemaHandler.GetRootInName()); err != nil {
 			return nil, fmt.Errorf("get type: %w", err)
 		}
 	}
@@ -118,7 +118,7 @@ func (pr *ParquetReader) ReadPartialByNumberWithContext(ctx context.Context, max
 	}
 
 	// Rebuilt per call because each prefix has its own type.
-	partialType, err := pr.SchemaHandler.GetType(inPath)
+	partialType, err := pr.inferredType(inPath)
 	if err != nil {
 		return nil, fmt.Errorf("get type for prefix: %w", err)
 	}

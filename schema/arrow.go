@@ -68,6 +68,9 @@ func ConvertArrowToParquetSchema(schema *arrow.Schema) ([]string, error) {
 		case *arrow.Date32Type, *arrow.Date64Type:
 			metaData[k] = fmt.Sprintf("name=%s, type=%s, convertedtype=%s, repetitiontype=%s",
 				v.Name, parquet.Type_INT32, parquet.ConvertedType_DATE, repetitionType)
+		case *arrow.FixedSizeBinaryType:
+			metaData[k] = fmt.Sprintf("name=%s, type=%s, length=%d, repetitiontype=%s",
+				v.Name, parquet.Type_FIXED_LEN_BYTE_ARRAY, fieldType.ByteWidth, repetitionType)
 		case *arrow.BinaryType:
 			metaData[k] = fmt.Sprintf("name=%s, type=%s, repetitiontype=%s",
 				v.Name, parquet.Type_BYTE_ARRAY, repetitionType)

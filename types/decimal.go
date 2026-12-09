@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -31,23 +30,19 @@ func DECIMAL_INT_ToString(dec int64, precision, scale int) string {
 	return sign + ans
 }
 
-func DECIMAL_BYTE_ARRAY_ToString(dec []byte, precision, scale int) string {
-	if len(dec) == 0 {
-		dec = []byte{0}
-	}
+// DECIMAL_BYTE_ARRAY_ToString formats a big-endian two's-complement decimal at the given scale.
+func DECIMAL_BYTE_ARRAY_ToString(raw []byte, precision, scale int) string {
+	return FormatDecimalBytes(raw, precision, scale)
+}
+
+// FormatDecimalBytes formats a big-endian two's-complement decimal from a string or byte slice.
+func FormatDecimalBytes[T ~string | ~[]byte](raw T, precision, scale int) string {
+	a := new(big.Int).SetBytes([]byte(raw))
 	sign := ""
-	if dec[0] > 0x7f {
+	if len(raw) > 0 && raw[0] > 0x7f {
 		sign = "-"
-		// Clone the slice to avoid mutating the caller's data
-		dec = slices.Clone(dec)
-		for i := range dec {
-			dec[i] = dec[i] ^ 0xff
-		}
-	}
-	a := new(big.Int)
-	a.SetBytes(dec)
-	if sign == "-" {
-		a = a.Add(a, big.NewInt(1))
+		// The magnitude of a negative n-byte integer is 2^(8n) minus its unsigned value.
+		a.Sub(new(big.Int).Lsh(big.NewInt(1), uint(len(raw))*8), a)
 	}
 	sa := a.Text(10)
 

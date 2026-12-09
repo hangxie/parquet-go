@@ -581,3 +581,21 @@ func TestCRCValidation_CorruptFile(t *testing.T) {
 		})
 	}
 }
+
+func TestFixedWidthDictionary(t *testing.T) {
+	header := &parquet.PageHeader{DictionaryPageHeader: &parquet.DictionaryPageHeader{NumValues: 2, Encoding: parquet.Encoding_PLAIN}}
+	values, err := DecodeDictionaryPage([]byte("abcdef"), header, parquet.Type_FIXED_LEN_BYTE_ARRAY)
+	require.NoError(t, err)
+	require.Equal(t, []any{"abc", "def"}, values)
+	_, err = decodeDictionaryPage([]byte("abcdef"), header, parquet.Type_FIXED_LEN_BYTE_ARRAY, 2)
+	require.ErrorContains(t, err, "fixed-width dictionary")
+	_, err = DecodeDictionaryPage([]byte("abcde"), header, parquet.Type_FIXED_LEN_BYTE_ARRAY)
+	require.ErrorContains(t, err, "fixed-width dictionary")
+
+	header.DictionaryPageHeader.NumValues = 0
+	values, err = DecodeDictionaryPage(nil, header, parquet.Type_FIXED_LEN_BYTE_ARRAY)
+	require.NoError(t, err)
+	require.Empty(t, values)
+	_, err = DecodeDictionaryPage([]byte("abc"), header, parquet.Type_FIXED_LEN_BYTE_ARRAY)
+	require.ErrorContains(t, err, "fixed-width dictionary")
+}

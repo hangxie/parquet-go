@@ -266,3 +266,21 @@ func TestParseIntervalString_WholeComponent(t *testing.T) {
 		require.NoError(t, err, valid)
 	}
 }
+
+func TestByteHelperInputTypes(t *testing.T) {
+	type rawString string
+	type rawBytes []byte
+	raw := rawString("abcdefghijkl")
+	interval := IntervalToString
+	require.Empty(t, interval(nil))
+	require.Equal(t, interval([]byte(raw)), FormatInterval(raw))
+	int96 := INT96ToTime
+	want, err := int96(string(raw))
+	require.NoError(t, err)
+	got, err := DecodeINT96(rawBytes(raw))
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	decimal := DECIMAL_BYTE_ARRAY_ToString
+	require.Equal(t, "0", decimal(nil, 3, 0))
+	require.Equal(t, "-1", FormatDecimalBytes(rawString("\xff"), 3, 0))
+}

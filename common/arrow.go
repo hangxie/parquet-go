@@ -101,7 +101,7 @@ func ArrowColToParquetCol(field arrow.Field, col arrow.Array) ([]any, error) {
 		recs, err = arrowArrayToParquetList(field, col, func(v arrow.Date32) any { return int32(v) })
 	case *arrow.Date64Type:
 		recs, err = arrowArrayToParquetList(field, col, func(v arrow.Date64) any { return int32(v) })
-	case *arrow.BinaryType:
+	case *arrow.BinaryType, *arrow.FixedSizeBinaryType:
 		recs, err = arrowArrayToParquetList(field, col, func(v []byte) any { return string(v) })
 	case *arrow.StringType:
 		// Value returns a view into the batch's buffer, which the caller may reuse after release.

@@ -2,6 +2,7 @@ package writer
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
@@ -10,9 +11,11 @@ import (
 // schemaCopier copies only the parts of a row that marshal.Marshal reads for its schema,
 // following the same paths, so values the schema never writes are neither walked nor copied.
 type schemaCopier struct {
-	sh       *schema.SchemaHandler
-	plans    map[schemaPlanKey]copier
-	building map[schemaPlanKey]*copier
+	sh          *schema.SchemaHandler
+	fixed       *schemaCopier                  // cached plans for destinations that require the original Go type
+	bufferTypes map[schemaPlanKey]reflect.Type // nil when all buffered values must retain their Go types
+	plans       map[schemaPlanKey]copier
+	building    map[schemaPlanKey]*copier
 }
 
 type schemaPlanKey struct {
@@ -21,7 +24,23 @@ type schemaPlanKey struct {
 }
 
 func newSchemaCopier(sh *schema.SchemaHandler) *schemaCopier {
-	return &schemaCopier{sh: sh, plans: map[schemaPlanKey]copier{}, building: map[schemaPlanKey]*copier{}}
+	sc := newTypePreservingCopier(sh)
+	sc.bufferTypes = make(map[schemaPlanKey]reflect.Type)
+	return sc
+}
+
+func newTypePreservingCopier(sh *schema.SchemaHandler) *schemaCopier {
+	return &schemaCopier{sh: sh, plans: make(map[schemaPlanKey]copier), building: make(map[schemaPlanKey]*copier)}
+}
+
+func (sc *schemaCopier) preservingTypes() *schemaCopier {
+	if sc.bufferTypes == nil {
+		return sc
+	}
+	if sc.fixed == nil {
+		sc.fixed = newTypePreservingCopier(sc.sh)
+	}
+	return sc.fixed
 }
 
 func (sc *schemaCopier) copyRow(src any) any {
@@ -33,7 +52,7 @@ func (sc *schemaCopier) copyRow(src any) any {
 	if c == nil {
 		return src
 	}
-	out := reflect.New(v.Type()).Elem()
+	out := reflect.New(sc.bufferType(v.Type(), sc.sh.PathMap)).Elem()
 	c(out, v)
 	return out.Interface()
 }
@@ -56,19 +75,29 @@ func (sc *schemaCopier) plan(t reflect.Type, pm *schema.PathMapType) copier {
 	return *c
 }
 
+// bufferType returns the type chosen by plan for the private buffered value.
+func (sc *schemaCopier) bufferType(t reflect.Type, pm *schema.PathMapType) reflect.Type {
+	if out := sc.bufferTypes[schemaPlanKey{t, pm}]; out != nil {
+		return out
+	}
+	return t
+}
+
 func (sc *schemaCopier) build(t reflect.Type, pm *schema.PathMapType) copier {
 	se := sc.element(pm)
-	// Leaves and VARIANT columns are written whole, so everything below them is copied. The
-	// root is a group even without columns, as in marshal, so it never counts as a leaf.
-	leaf := len(pm.Children) == 0 && pm != sc.sh.PathMap
-	if se == nil || leaf || (se.LogicalType != nil && se.LogicalType.VARIANT != nil) {
+	if se == nil || (se.LogicalType != nil && se.LogicalType.IsSetVARIANT()) {
 		return copierFor(t)
+	}
+	// The root is a group even when it has no columns.
+	if len(pm.Children) == 0 && pm != sc.sh.PathMap {
+		return sc.leafCopier(t, pm, se)
 	}
 	switch t.Kind() {
 	case reflect.Pointer:
-		return pointerCopier(t, sc.plan(t.Elem(), pm))
+		out, elem := sc.containerPlan(t, pm, pm)
+		return pointerCopier(out, elem)
 	case reflect.Interface:
-		return sc.interfaceCopier(pm)
+		return sc.interfaceCopier(t, pm)
 	case reflect.Struct:
 		return sc.structCopier(t, pm)
 	case reflect.Slice:
@@ -85,7 +114,8 @@ func (sc *schemaCopier) build(t reflect.Type, pm *schema.PathMapType) copier {
 			}
 			elemPM = list.Children["Element"]
 		}
-		return sliceCopier(t, sc.plan(t.Elem(), elemPM))
+		out, elem := sc.containerPlan(t, pm, elemPM)
+		return sliceCopier(out, elem)
 	case reflect.Map:
 		if !se.IsSetConvertedType() {
 			return sc.mapStructCopier(t, pm)
@@ -94,9 +124,57 @@ func (sc *schemaCopier) build(t reflect.Type, pm *schema.PathMapType) copier {
 		if !ok || kv.Children["Key"] == nil || kv.Children["Value"] == nil {
 			return copierFor(t)
 		}
-		return mapCopier(t, sc.plan(t.Key(), kv.Children["Key"]), sc.plan(t.Elem(), kv.Children["Value"]))
+		out, elem := sc.containerPlan(t, pm, kv.Children["Value"])
+		return mapCopier(out, sc.preservingTypes().plan(t.Key(), kv.Children["Key"]), elem)
 	}
 	return copierFor(t)
+}
+
+// leafCopier buffers byte-backed fields as immutable strings on the first copy.
+func (sc *schemaCopier) leafCopier(t reflect.Type, pm *schema.PathMapType, se *parquet.SchemaElement) copier {
+	if sc.bufferTypes == nil {
+		return copierFor(t)
+	}
+	switch se.GetType() {
+	case parquet.Type_BYTE_ARRAY, parquet.Type_FIXED_LEN_BYTE_ARRAY, parquet.Type_INT96:
+		switch t.Kind() {
+		case reflect.Slice:
+			if t.Elem().Kind() == reflect.Uint8 {
+				sc.bufferTypes[schemaPlanKey{t, pm}] = reflect.TypeFor[string]()
+				return func(dst, src reflect.Value) { dst.SetString(string(src.Bytes())) }
+			}
+			if se.GetRepetitionType() == parquet.FieldRepetitionType_REPEATED {
+				out, elem := sc.containerPlan(t, pm, pm)
+				return sliceCopier(out, elem)
+			}
+		case reflect.Pointer:
+			out, elem := sc.containerPlan(t, pm, pm)
+			return pointerCopier(out, elem)
+		case reflect.Interface:
+			return sc.interfaceCopier(t, pm)
+		}
+	}
+	return copierFor(t)
+}
+
+// containerPlan propagates a buffered element type through its pointer, slice or map.
+func (sc *schemaCopier) containerPlan(t reflect.Type, pm, child *schema.PathMapType) (reflect.Type, copier) {
+	c := sc.plan(t.Elem(), child)
+	et := sc.bufferType(t.Elem(), child)
+	if et == t.Elem() {
+		return t, c
+	}
+	var out reflect.Type
+	switch t.Kind() {
+	case reflect.Pointer:
+		out = reflect.PointerTo(et)
+	case reflect.Slice:
+		out = reflect.SliceOf(et)
+	case reflect.Map:
+		out = reflect.MapOf(t.Key(), et)
+	}
+	sc.bufferTypes[schemaPlanKey{t, pm}] = out
+	return out, c
 }
 
 func (sc *schemaCopier) element(pm *schema.PathMapType) *parquet.SchemaElement {
@@ -107,7 +185,11 @@ func (sc *schemaCopier) element(pm *schema.PathMapType) *parquet.SchemaElement {
 	return sc.sh.SchemaElements[idx]
 }
 
-func (sc *schemaCopier) interfaceCopier(pm *schema.PathMapType) copier {
+func (sc *schemaCopier) interfaceCopier(t reflect.Type, pm *schema.PathMapType) copier {
+	if t.NumMethod() > 0 {
+		// A projected struct or string loses the methods required by the interface.
+		sc = sc.preservingTypes()
+	}
 	return func(dst, src reflect.Value) {
 		if src.IsNil() {
 			dst.SetZero()
@@ -118,28 +200,47 @@ func (sc *schemaCopier) interfaceCopier(pm *schema.PathMapType) copier {
 			dst.Set(src)
 			return
 		}
-		held := reflect.New(src.Elem().Type()).Elem()
+		out := sc.bufferType(src.Elem().Type(), pm)
+		held := reflect.New(out).Elem()
 		inner(held, src.Elem())
 		dst.Set(held)
 	}
 }
 
-// structCopier copies the fields the schema has, matched by Go name as marshal.ParquetStruct
-// does; the rest keep the caller's values, which are never read.
+// structCopier matches fields by Go name, as marshal.ParquetStruct does.
 func (sc *schemaCopier) structCopier(t reflect.Type, pm *schema.PathMapType) copier {
 	type field struct {
 		index int
 		copy  copier
 	}
 	var fields []field
+	var changed bool
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if child, ok := pm.Children[f.Name]; ok && f.IsExported() {
-			if c := sc.plan(f.Type, child); c != nil {
-				fields = append(fields, field{i, c})
+		if child := pm.Children[f.Name]; child != nil && f.IsExported() {
+			fields = append(fields, field{i, sc.plan(f.Type, child)})
+			changed = changed || sc.bufferType(f.Type, child) != f.Type
+		}
+	}
+	if changed {
+		// Marshal matches fields by name. Build a private row containing the projected fields.
+		shape := make([]reflect.StructField, len(fields))
+		for j, f := range fields {
+			sf := t.Field(f.index)
+			shape[j] = reflect.StructField{Name: sf.Name, Type: sc.bufferType(sf.Type, pm.Children[sf.Name])}
+		}
+		sc.bufferTypes[schemaPlanKey{t, pm}] = reflect.StructOf(shape)
+		return func(dst, src reflect.Value) {
+			for j, f := range fields {
+				if f.copy == nil {
+					dst.Field(j).Set(src.Field(f.index))
+				} else {
+					f.copy(dst.Field(j), src.Field(f.index))
+				}
 			}
 		}
 	}
+	fields = slices.DeleteFunc(fields, func(f field) bool { return f.copy == nil })
 	if len(fields) == 0 {
 		return nil
 	}
@@ -154,6 +255,9 @@ func (sc *schemaCopier) structCopier(t reflect.Type, pm *schema.PathMapType) cop
 // mapStructCopier copies a map standing in for a struct: only keys the schema has are
 // written, as marshal.ParquetMapStruct does, so only those are kept.
 func (sc *schemaCopier) mapStructCopier(t reflect.Type, pm *schema.PathMapType) copier {
+	if t.Elem().Kind() != reflect.Interface {
+		sc = sc.preservingTypes()
+	}
 	return func(dst, src reflect.Value) {
 		if src.IsNil() {
 			dst.SetZero()

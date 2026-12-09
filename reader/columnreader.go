@@ -236,7 +236,7 @@ func (pr *ParquetReader) ReadColumnByPathWithContext(ctx context.Context, pathSt
 		if rerr != nil {
 			return []any{}, []int32{}, []int32{}, pr.invalidateColumn(cb, fmt.Errorf("read rows %v: %w", columnDisplayName(pr.SchemaHandler, pathStr), rerr))
 		}
-		return table.Values, table.RepetitionLevels, table.DefinitionLevels, nil
+		return pr.inspectionValues(table.Values), table.RepetitionLevels, table.DefinitionLevels, nil
 	}
 	return []any{}, []int32{}, []int32{}, fmt.Errorf("path %s not found", columnDisplayName(pr.SchemaHandler, pathStr))
 }

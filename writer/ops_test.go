@@ -759,3 +759,56 @@ func TestWriteRejectsNilRow(t *testing.T) {
 	require.NoError(t, pw.WriteStop())
 	require.EqualValues(t, 1, pw.Footer.NumRows)
 }
+
+func TestWriteSnapshotsNestedByteFields(t *testing.T) {
+	type nested struct {
+		Value []byte `parquet:"name=value,type=BYTE_ARRAY"`
+	}
+	type row struct {
+		Optional *[]byte           `parquet:"name=optional,type=BYTE_ARRAY,repetitiontype=OPTIONAL"`
+		Repeated [][]byte          `parquet:"name=repeated,type=BYTE_ARRAY,repetitiontype=REPEATED"`
+		List     [][]byte          `parquet:"name=list,type=LIST,valuetype=BYTE_ARRAY"`
+		Map      map[string][]byte `parquet:"name=map,type=MAP,keytype=BYTE_ARRAY,valuetype=BYTE_ARRAY"`
+		Nested   nested            `parquet:"name=nested"`
+	}
+	newRow := func(opt *[]byte) row {
+		return row{
+			Optional: opt,
+			Repeated: [][]byte{[]byte("repeated"), {}},
+			List:     [][]byte{{}, []byte("list")},
+			Map:      map[string][]byte{"full": []byte("map"), "empty": {}},
+			Nested:   nested{[]byte("nested")},
+		}
+	}
+	ctx := t.Context()
+	pw, buf, err := createTestParquetWriter(new(row), WithPageSize(1<<20))
+	require.NoError(t, err)
+	newRows := func() []row {
+		full, empty := []byte("optional"), []byte{}
+		return []row{newRow(&full), newRow(nil), newRow(&empty)}
+	}
+	want := newRows()
+	for _, src := range newRows() {
+		require.NoError(t, pw.WriteWithContext(ctx, src))
+		if src.Optional != nil {
+			clear(*src.Optional)
+			*src.Optional = []byte("replacement")
+		}
+		clear(src.Repeated[0])
+		src.Repeated[1] = []byte("replacement")
+		clear(src.List[1])
+		src.List[0] = []byte("replacement")
+		clear(src.Map["full"])
+		delete(src.Map, "empty")
+		clear(src.Nested.Value)
+	}
+	require.Len(t, pw.objs, len(want), "rows must still be buffered when the caller mutates them")
+	require.NoError(t, pw.WriteStopWithContext(ctx))
+	pr, pf, err := createTestParquetReader(buf.Bytes(), new(row))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pf.Close()) }()
+	defer func() { require.NoError(t, pr.ReadStopWithContext(ctx)) }()
+	got := make([]row, len(want))
+	require.NoError(t, pr.ReadWithContext(ctx, &got))
+	require.Equal(t, want, got)
+}
