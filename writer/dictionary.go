@@ -37,7 +37,10 @@ func (pw *ParquetWriter) tableToDictPages(name string, table *layout.Table, comp
 		actual, _ := pw.DictRecs.LoadOrStore(name, newRec)
 		dictRec = actual.(*layout.DictRecType)
 	}
+	return pw.dictTableToPages(dictRec, name, table, compressionType, compressor)
+}
 
+func (pw *ParquetWriter) dictTableToPages(dictRec *layout.DictRecType, name string, table *layout.Table, compressionType parquet.CompressionCodec, compressor *compress.Compressor) ([]*layout.Page, error) {
 	pages, _, err := layout.TableToDictDataPagesWithOption(dictRec, table, layout.PageWriteOption{
 		Context:         pw.context(),
 		PageSize:        int32(pw.pageSize),

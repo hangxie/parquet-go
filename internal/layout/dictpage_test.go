@@ -123,6 +123,30 @@ func TestFloatDictionaryLookupAllocations(t *testing.T) {
 	}
 }
 
+func TestDictRecMarkRollback(t *testing.T) {
+	dict := NewDictRecWithLimit(parquet.Type_BYTE_ARRAY, 16)
+	for _, v := range []string{"a", "b"} {
+		_, ok, err := dict.tryLookupOrInsert(v)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	mark := dict.Mark()
+	_, ok, err := dict.tryLookupOrInsert("c")
+	require.NoError(t, err)
+	require.True(t, ok)
+	// Each value takes a 4-byte length plus its bytes, so "dddd" passes the 16-byte limit.
+	_, ok, err = dict.tryLookupOrInsert("dddd")
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.True(t, dict.full)
+
+	dict.Rollback(mark)
+	require.Equal(t, []any{"a", "b"}, dict.DictSlice)
+	require.Equal(t, map[any]int32{"a": 0, "b": 1}, dict.DictMap)
+	require.Equal(t, int64(10), dict.size)
+	require.False(t, dict.full)
+}
+
 func TestFloatDictionaryRollback(t *testing.T) {
 	for _, tc := range []struct {
 		typ                               parquet.Type

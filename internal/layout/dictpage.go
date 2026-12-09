@@ -189,6 +189,24 @@ func (d *DictRecType) tryLookupOrInsert(val any) (int32, bool, error) {
 	return idx, true, nil
 }
 
+// DictMark is a dictionary's state, so values added by a batch that fails can be removed.
+type DictMark struct {
+	length int
+	size   int64
+	full   bool
+}
+
+// Mark returns d's current state for Rollback.
+func (d *DictRecType) Mark() DictMark {
+	return DictMark{length: len(d.DictSlice), size: d.size, full: d.full}
+}
+
+// Rollback removes the values added since m was taken.
+func (d *DictRecType) Rollback(m DictMark) {
+	d.rollback(m.length, m.size)
+	d.full = m.full
+}
+
 func (d *DictRecType) rollback(length int, size int64) {
 	for _, value := range d.DictSlice[length:] {
 		delete(d.DictMap, dictionaryKey(value))

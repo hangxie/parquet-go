@@ -78,7 +78,9 @@ type ParquetWriter struct {
 
 	stopped            bool
 	stopErr            error
-	encodingsValidated bool // tracks if encoding/version validation has been done
+	failErr            error // set once a failed flush leaves the file incomplete
+	rowsBuffered       int64 // rows accepted so far, which numbers the rows a flush drops
+	encodingsValidated bool  // tracks if encoding/version validation has been done
 	defaultCtx         context.Context
 	ctx                context.Context
 }

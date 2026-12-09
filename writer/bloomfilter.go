@@ -2,7 +2,6 @@ package writer
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/apache/thrift/lib/go/thrift"
 
@@ -38,13 +37,11 @@ func (pw *ParquetWriter) writeBloomFilters() error {
 	return nil
 }
 
-func (pw *ParquetWriter) insertBloomValues(name string, table *layout.Table, bloomMu *sync.Mutex) {
+func (pw *ParquetWriter) insertBloomValues(name string, table *layout.Table) {
 	bf, ok := pw.bloomFilters[name]
 	if !ok || table.Schema.Type == nil {
 		return
 	}
-	bloomMu.Lock()
-	defer bloomMu.Unlock()
 	for _, val := range table.Values {
 		if val == nil {
 			continue

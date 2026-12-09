@@ -858,6 +858,14 @@ A value that contains itself, such as a map stored inside its own VARIANT value,
 - A field the schema never writes may still refer back to the row, such as an untagged `Parent *Node`. It is neither copied nor walked to estimate the row's size.
 - Through v3.16.0 both cases crashed the process with a stack overflow. `types.AnyToVariant` and the `types.EncodeGoValueAsVariant` functions report the same error.
 
+Most values are checked only when buffered rows are flushed into pages. Examples are a `FIXED_LEN_BYTE_ARRAY` value of the wrong width and a missing `REQUIRED` value. The call that flushes them, whether `Write`, `Flush` or `WriteStop`:
+
+- writes every row it can and drops each row that cannot be written;
+- returns an error naming each dropped row by its position among all rows written, counting from 0, such as `dropped 1 row that cannot be written; row 12: ...`. A row the error does not name was written;
+- leaves the writer usable, and `WriteStop` still finishes the file.
+
+Through v3.16.0 the rows stayed buffered after such an error, so every later flush failed the same way and the file could not be finished. A failed write to the file itself is different: part of a row group may already be written, so the file is left incomplete and later calls report that.
+
 `ParquetReader.SkipRows` jumps ahead using the file's own positional metadata: it skips whole row groups by their declared row counts and, when a column offset index is present, seeks straight to the target data page instead of decoding every page along the way. Both are taken on trust, the same way the reader already trusts row group row counts everywhere else, so a corrupted file could in theory point a skip at the wrong row. That is really a broken file rather than a reader bug, and parquet-go just does its best with what the file declares: if an offset index is missing or structurally unusable it quietly falls back to a plain sequential skip, which reads the real page boundaries.
 
 A file whose schema has no columns, such as one PyArrow writes for `pa.table({})`, keeps its rows only in the footer's `num_rows`. `ParquetReader` reads and skips that many empty rows, as Arrow does; up to v3.9.1 such a file failed to open. The writers produce the same shape from a struct with no fields, a JSON schema with no `Fields`, or an Arrow record batch with no columns: each row written counts toward `num_rows` and its row group; up to v3.9.1 those writes failed. Such rows take no bytes in the file, so `WithRowGroupSize` splits them by their estimated in-memory size instead.

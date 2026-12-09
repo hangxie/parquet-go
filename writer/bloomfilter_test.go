@@ -3,7 +3,6 @@ package writer
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/apache/thrift/lib/go/thrift"
@@ -177,9 +176,8 @@ func TestInsertBloomValues(t *testing.T) {
 			Schema: &parquet.SchemaElement{Type: &typ},
 			Values: []any{int64(1), int64(2)},
 		}
-		var mu sync.Mutex
 		// Should not panic
-		pw.insertBloomValues("nonexistent", table, &mu)
+		pw.insertBloomValues("nonexistent", table)
 	})
 
 	t.Run("nil_schema_type_is_noop", func(t *testing.T) {
@@ -193,9 +191,8 @@ func TestInsertBloomValues(t *testing.T) {
 			Schema: &parquet.SchemaElement{Type: nil},
 			Values: []any{int64(1)},
 		}
-		var mu sync.Mutex
 		// Should not panic or insert anything
-		pw.insertBloomValues("root.col", table, &mu)
+		pw.insertBloomValues("root.col", table)
 		// The filter should still be empty (no inserts)
 		h, err := bloomfilter.HashValue(int64(1), parquet.Type_INT64)
 		require.NoError(t, err)
@@ -214,8 +211,7 @@ func TestInsertBloomValues(t *testing.T) {
 			Schema: &parquet.SchemaElement{Type: &typ},
 			Values: []any{int64(10), int64(20), int64(30)},
 		}
-		var mu sync.Mutex
-		pw.insertBloomValues("root.col", table, &mu)
+		pw.insertBloomValues("root.col", table)
 
 		for _, v := range []int64{10, 20, 30} {
 			h, err := bloomfilter.HashValue(v, parquet.Type_INT64)
@@ -236,8 +232,7 @@ func TestInsertBloomValues(t *testing.T) {
 			Schema: &parquet.SchemaElement{Type: &typ},
 			Values: []any{int64(99), nil, int64(88)},
 		}
-		var mu sync.Mutex
-		pw.insertBloomValues("root.col", table, &mu)
+		pw.insertBloomValues("root.col", table)
 
 		// Non-nil values should be found
 		for _, v := range []int64{99, 88} {

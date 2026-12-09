@@ -363,7 +363,7 @@ func TestParquetWriter(t *testing.T) {
 		require.Contains(t, err.Error(), "build column compressors")
 	})
 
-	t.Run("write_stop_race_condition_on_error", func(t *testing.T) {
+	t.Run("write_stop_with_every_row_dropped", func(t *testing.T) {
 		var buf bytes.Buffer
 		fw := writerfile.NewWriterFile(&buf)
 		pw, err := NewJSONWriter(`{"Tag":"name=parquet-go-root","Fields":[{"Tag":"name=x, type=INT64"}]}`, fw)
@@ -378,9 +378,11 @@ func TestParquetWriter(t *testing.T) {
 		require.ErrorContains(t, stopErr, "column [x]")
 		require.Contains(t, stopErr.Error(), "nil value encountered for REQUIRED field")
 
-		stopErr = pw.WriteStop()
-		require.Error(t, stopErr)
-		require.Contains(t, stopErr.Error(), "previous WriteStop failed; file is incomplete")
+		require.Contains(t, stopErr.Error(), "dropped 10 rows that cannot be written")
+
+		// Every row was dropped, but the file itself was finished.
+		require.NoError(t, pw.WriteStop())
+		require.Zero(t, pw.Footer.NumRows)
 	})
 
 	t.Run("zero_rows", func(t *testing.T) {
