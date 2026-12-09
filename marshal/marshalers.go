@@ -86,7 +86,8 @@ func (p *ParquetMapStruct) Marshal(node *Node, nodeBuf *NodeBufType, stack []*No
 				p.schemaHandler.SchemaElements != nil && p.schemaHandler.MapIndex != nil {
 				if index, exists := p.schemaHandler.MapIndex[newNode.PathMap.Path]; exists &&
 					int(index) < len(p.schemaHandler.SchemaElements) {
-					if elem := p.schemaHandler.SchemaElements[index]; elem != nil &&
+					// HandleVariant sets the present level after distinguishing a collection from its elements.
+					if elem := p.schemaHandler.SchemaElements[index]; elem != nil && (elem.LogicalType == nil || !elem.LogicalType.IsSetVARIANT()) &&
 						elem.RepetitionType != nil && *elem.RepetitionType != parquet.FieldRepetitionType_REQUIRED {
 						newNode.DL++
 					}

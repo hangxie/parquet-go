@@ -1,6 +1,7 @@
 package marshal
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -884,7 +885,7 @@ func TestVariantReconstructor_reconstructValue_Coverage(t *testing.T) {
 				DefinitionLevels: []int32{1},
 			},
 		}
-		r.tableMap = &tableMap
+		r = &variantReconstructor{Path: r.Path, SchemaHandler: sh, tableMap: &tableMap}
 		v, err = r.Reconstruct(0, map[string]int{mKey: 0, vKey: 0}, map[string]int{mKey: 1, vKey: 1})
 		require.NoError(t, err)
 		valDirect, _ := types.ConvertVariantValue(v)
@@ -955,4 +956,40 @@ func TestReconstructRepeatedShreddedVariantDictionaries(t *testing.T) {
 	add([]string{"Metadata"}, []any{nil, int32(42)})
 	_, err = r.Reconstruct(0, bgn, end)
 	require.ErrorContains(t, err, "variant element 1 metadata")
+}
+
+func BenchmarkVariantCollectionWidth(b *testing.B) {
+	type row struct {
+		V []any `parquet:"name=v, type=VARIANT, repetitiontype=REPEATED"`
+	}
+	for _, width := range []int{0, 512} {
+		b.Run(fmt.Sprintf("unrelated-%d", width), func(b *testing.B) {
+			sh, err := schema.NewSchemaHandlerFromStruct(new(row))
+			require.NoError(b, err)
+			values := make([]any, 128)
+			for i := range values {
+				values[i] = int32(i)
+			}
+			tables, err := Marshal([]any{row{values}}, sh)
+			require.NoError(b, err)
+			for i := range width {
+				path := []string{common.ParGoRootInName, fmt.Sprintf("Other%d", i)}
+				(*tables)[common.PathToStr(path)] = &layout.Table{Path: path}
+			}
+			path := sh.PathMap.Children["V"].Path
+			begins, ends := map[string]int{}, map[string]int{}
+			for p, t := range *tables {
+				ends[p] = len(t.Values)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				r := newVariantReconstructor(path, sh.VariantSchemas[path], tables, sh)
+				r.elementLevel = 1
+				_, err := r.collectionTable(begins, ends)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

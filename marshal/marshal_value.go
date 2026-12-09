@@ -117,29 +117,31 @@ func HandleVariant(
 		return stack, false, nil
 	}
 
-	isNil := !node.Val.IsValid()
-	if !isNil {
-		switch node.Val.Kind() {
-		case reflect.Interface, reflect.Pointer, reflect.Slice, reflect.Map:
-			isNil = node.Val.IsNil()
-		}
+	childDL, err := schemaHandler.MaxDefinitionLevel(common.StrToPath(node.PathMap.Path))
+	if err != nil {
+		return nil, true, fmt.Errorf("max definition level for variant %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 	}
-
-	if isNil {
-		for key := range node.PathMap.Children {
-			newPathStr := node.PathMap.Children[key].Path
-			for path, table := range res {
-				if common.IsChildPath(newPathStr, path) {
-					table.Values = append(table.Values, nil)
-					table.DefinitionLevels = append(table.DefinitionLevels, node.DL)
-					table.RepetitionLevels = append(table.RepetitionLevels, node.RL)
-				}
-			}
+	if schema.GetRepetitionType() == parquet.FieldRepetitionType_REPEATED && node.DL < childDL && node.Val.Kind() == reflect.Slice {
+		if node.Val.Len() == 0 {
+			appendNilToChildTables(node.PathMap.Path, node, res)
+			return stack, true, nil
 		}
+		children, err := (&ParquetSlice{schemaHandler: schemaHandler}).Marshal(node, nodeBuf, stack)
+		return children, true, err
+	}
+	value := node.Val
+	if node.DL < childDL && nilVariantField(value) {
+		appendNilToChildTables(node.PathMap.Path, node, res)
 		return stack, true, nil
 	}
-
-	v, err := types.AnyToVariant(node.Val.Interface())
+	var input any
+	if value.IsValid() {
+		input = value.Interface()
+		if ptr, ok := input.(*any); ok && ptr != nil {
+			input = *ptr
+		}
+	}
+	v, err := types.AnyToVariant(input)
 	if err != nil {
 		return nil, true, fmt.Errorf("convert to variant: %w", err)
 	}
@@ -149,12 +151,6 @@ func HandleVariant(
 	metadataPathMap := node.PathMap.Children["Metadata"]
 	if valuePathMap == nil || metadataPathMap == nil {
 		return nil, true, fmt.Errorf("VARIANT schema missing required children (Value and/or Metadata) in PathMap")
-	}
-
-	// If the variant group is present, its definition level should be at its max
-	childDL, err := schemaHandler.MaxDefinitionLevel(common.StrToPath(node.PathMap.Path))
-	if err != nil {
-		return nil, true, fmt.Errorf("max definition level for variant %s: %w", columnpath.FromInternal(schemaHandler.InPathToExPath, node.PathMap.Path), err)
 	}
 
 	// Both children already hold the encoded bytes. Routing them back through the value
@@ -177,4 +173,16 @@ func HandleVariant(
 	}
 
 	return stack, true, nil
+}
+
+// nilVariantField reports whether the Go field omits an optional VARIANT.
+func nilVariantField(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Interface, reflect.Pointer, reflect.Map, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

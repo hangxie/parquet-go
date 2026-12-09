@@ -10,14 +10,20 @@ import (
 )
 
 func (r *variantReconstructor) findChildTables(pathPrefix string) map[string][]*layout.Table {
+	if cached, ok := r.children[pathPrefix]; ok {
+		return cached
+	}
+	if r.children == nil {
+		r.children = make(map[string]map[string][]*layout.Table)
+	}
 	childTables := make(map[string][]*layout.Table)
 	for tableName, table := range *r.tableMap {
-		if strings.HasPrefix(tableName, pathPrefix+common.ParGoPathDelimiter) {
-			relPath := strings.TrimPrefix(tableName, pathPrefix+common.ParGoPathDelimiter)
-			parts := strings.Split(relPath, common.ParGoPathDelimiter)
-			childTables[parts[0]] = append(childTables[parts[0]], table)
+		if relative, ok := strings.CutPrefix(tableName, pathPrefix+common.ParGoPathDelimiter); ok {
+			child, _, _ := strings.Cut(relative, common.ParGoPathDelimiter)
+			childTables[child] = append(childTables[child], table)
 		}
 	}
+	r.children[pathPrefix] = childTables
 	return childTables
 }
 
@@ -65,7 +71,7 @@ func (r *variantReconstructor) isChildTablesRepeated(childTables map[string][]*l
 			if err != nil {
 				return false, fmt.Errorf("max repetition level for %v: %w", columnpath.FromInternal(r.SchemaHandler.InPathToExPath, common.PathToStr(table.Path)), err)
 			}
-			if maxRL > 0 {
+			if maxRL > r.elementLevel {
 				return true, nil
 			}
 		}
