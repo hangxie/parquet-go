@@ -90,7 +90,7 @@ func (g *gcsFileWriter) Write(b []byte) (int, error) {
 	return g.gcsWriter.Write(b)
 }
 
-// Close commits the upload, creating the object even if nothing was written, then closes an owned client.
+// Close commits even an empty upload and closes an internally created client when its last handle closes.
 func (g *gcsFileWriter) Close() error {
 	var uploadErr error
 

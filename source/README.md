@@ -39,7 +39,9 @@ Supported sources:
 
 Serialize method calls on each GCS reader or writer handle. In particular, wait for `Open`, `Clone`, or `Create` to return before closing the handle on which it was called. Once a call returns, separate handles can be used and closed concurrently.
 
-The `projectID` argument is only recorded on the source; object access is authorized against the bucket and does not depend on it. A reader `generation` of `-1` reads the latest generation of the object.
+The `projectID` argument is only recorded on the source; object access is authorized against the bucket and does not depend on it. A reader `generation` of `-1` reads the latest generation of the object. `Open(name)` always requests the latest generation, even when reopening the same name after a pinned read. `Clone()` starts at offset zero and preserves the reader’s generation selection.
+
+After a handle releases its reference to an internally created client, `Open` and `Create` can start a new handle with a fresh client. Calling `Clone` on the closed reader returns an error because cloning uses the original client. To clone after reopening, call `Clone` on the reader returned by `Open`.
 
 A written object appears only when the writer's `Close` commits the upload, so upload errors such as a missing bucket surface at `Close`, and canceling the writer's context before `Close` leaves no object behind. See [example/gcs](../example/gcs) for a round trip.
 
