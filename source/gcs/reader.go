@@ -66,9 +66,7 @@ func NewGcsFileReaderWithClient(ctx context.Context, client *storage.Client, pro
 	}, nil
 }
 
-// Open will create a new GCS file reader and open the object named as the
-// passed named. If name is left empty the same object as currently opened
-// will be re-opened.
+// Open returns a reader for the latest generation of the named object.
 func (g *gcsReader) Open(name string) (source.ParquetFileReader, error) {
 	return g.OpenContext(g.ctx, name)
 }
@@ -92,7 +90,7 @@ func (g *gcsReader) OpenContext(ctx context.Context, name string) (source.Parque
 	return r, nil
 }
 
-// Clone will make a copy of reader
+// Clone returns an independent cursor starting at offset zero with the same generation selection.
 func (g gcsReader) Clone() (source.ParquetFileReader, error) {
 	return g.CloneContext(g.ctx)
 }
@@ -113,7 +111,10 @@ func (g gcsReader) CloneContext(ctx context.Context) (source.ParquetFileReader, 
 		size:       g.size,
 	}
 	clone.ctx = ctx
-	clone.retainClient(&g.gcsFile)
+	// The copy shares the counter and holds its own reference until Close.
+	if clone.clientRefs != nil {
+		clone.clientRefs.Add(1)
+	}
 	return clone, nil
 }
 

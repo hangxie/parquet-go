@@ -38,26 +38,14 @@ func TestGcsFile_Fields(t *testing.T) {
 	require.Nil(t, f.clientRefs)
 }
 
-func TestGcsReader_Close_NilClientExternalClient(t *testing.T) {
-	r := &gcsReader{
-		gcsFile: gcsFile{
-			gcsClient: nil,
-		},
-	}
-	// gcsReader is nil, so Close should return nil.
-	err := r.Close()
-	require.NoError(t, err)
+func TestGcsReader_CloseZeroValue(t *testing.T) {
+	var reader gcsReader
+	require.NoError(t, reader.Close())
 }
 
-func TestGcsFileWriter_Close_NilClientExternalClient(t *testing.T) {
-	w := &gcsFileWriter{
-		gcsFile: gcsFile{
-			gcsClient: nil,
-		},
-		gcsWriter: nil,
-	}
-	err := w.Close()
-	require.NoError(t, err)
+func TestGcsFileWriter_CloseZeroValue(t *testing.T) {
+	var writer gcsFileWriter
+	require.NoError(t, writer.Close())
 }
 
 func TestNewGcsFileReader_CanceledContextClientError(t *testing.T) {

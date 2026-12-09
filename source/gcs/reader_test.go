@@ -53,7 +53,8 @@ func TestGcsReader_Close(t *testing.T) {
 	})
 }
 
-func TestNewGcsFileReader(t *testing.T) {
+func startReaderEmulator(t *testing.T) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/storage/v1/b/test-bucket/o/file":
@@ -65,8 +66,12 @@ func TestNewGcsFileReader(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+}
+
+func TestNewGcsFileReader(t *testing.T) {
+	startReaderEmulator(t)
 	reader, err := NewGcsFileReader(t.Context(), "", "test-bucket", "file", -1)
 	require.NoError(t, err)
 	opened, err := reader.Open("file")
@@ -97,6 +102,32 @@ func TestNewGcsFileReader(t *testing.T) {
 	reopened, err := reader.Open("file")
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())
+}
+
+func TestGcsReader_ConcurrentSiblingClose(t *testing.T) {
+	startReaderEmulator(t)
+	parent, err := NewGcsFileReader(t.Context(), "", "test-bucket", "file", -1)
+	require.NoError(t, err)
+	opened, err := parent.Open("file")
+	require.NoError(t, err)
+	cloned, err := parent.Clone()
+	require.NoError(t, err)
+	require.NoError(t, parent.Close())
+	require.EqualValues(t, 2, parent.clientRefs.Load())
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, sibling := range []io.Closer{opened, cloned} {
+		go func() {
+			<-start
+			results <- sibling.Close()
+		}()
+	}
+	close(start)
+	for range 2 {
+		require.NoError(t, <-results)
+	}
+	require.Zero(t, parent.clientRefs.Load())
 }
 
 func TestNewGcsFileReaderCanceledContext(t *testing.T) {
