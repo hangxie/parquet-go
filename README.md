@@ -462,6 +462,19 @@ An optional `*any` field uses the same mapping on write. A nil pointer omits the
 
 Readers and writers support directly REPEATED VARIANT fields, VARIANT fields inside repeated groups and LIST elements, LISTs of VARIANTs, and MAPs with VARIANT values. Each element or map entry holds its own VARIANT, which can itself contain an array or object. When a VARIANT stores its array in a shredded `typed_value` LIST, the reader preserves empty arrays, null elements, and nested array boundaries.
 
+Each VARIANT, whether a field, a LIST element or a MAP value, reads into one of these Go types:
+
+| Go type | Holds |
+| --- | --- |
+| `any` or `*any` | The decoded value: an array as `[]any`, an object as `map[string]any` |
+| `types.Variant` or `*types.Variant` | The encoded metadata and value bytes |
+
+A directly REPEATED VARIANT reads into a slice of one of them, such as `[]any`. Reading returns an error for:
+
+- a slice in place of one VARIANT, such as the elements of a `[][]any` LIST of VARIANTs;
+- a REPEATED VARIANT read into anything but a slice;
+- an interface the decoded value does not implement, such as `error`. Through v3.16.0 the read panicked.
+
 Local-file readers share one file handle across column readers, allowing wide files to be read without a file descriptor per column. See [source reader lifetimes](source/README.md#reader-lifetimes) for ownership and backend differences. Swift readers use a bounded pool of independent streams; see [Swift stream limits](#swift-stream-limits) for configuration and throughput trade-offs.
 
 `types.ConvertValue` renders a column value for output, taking the schema element and the same options the write path does:

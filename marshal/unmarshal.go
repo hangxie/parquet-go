@@ -8,6 +8,7 @@ import (
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/columnpath"
 	"github.com/hangxie/parquet-go/v3/internal/layout"
+	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
 )
 
@@ -55,6 +56,7 @@ type tableContext struct {
 	repetitionLevels []int32
 	definitionLevels []int32
 	unsignedBits     bool
+	repeatedLeaf     bool // the path ends in a REPEATED element, so its values fill the slice there
 }
 
 func computeTableBounds(tableMap *map[string]*layout.Table, prefixPath string, bgn, end int) (map[string]*layout.Table, map[string]int, map[string]int, bool) {
@@ -129,7 +131,9 @@ func buildTableContext(path []string, sh *schema.SchemaHandler) (tableContext, e
 		}
 	}
 	if n := len(path); n > 0 {
-		tc.unsignedBits = storesUnsignedBits(sh.SchemaElements[tc.schemaIndexs[n-1]])
+		leaf := sh.SchemaElements[tc.schemaIndexs[n-1]]
+		tc.unsignedBits = storesUnsignedBits(leaf)
+		tc.repeatedLeaf = leaf.GetRepetitionType() == parquet.FieldRepetitionType_REPEATED
 	}
 	return tc, nil
 }

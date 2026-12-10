@@ -1,6 +1,7 @@
 package marshal
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -443,7 +444,7 @@ func TestSetDecodedOrFallback_Coverage(t *testing.T) {
 		Value:    []byte{0xFF},
 	}
 
-	setDecodedOrFallback(po, corruptVariant)
+	require.NoError(t, setDecodedOrFallback(po, corruptVariant))
 	// It seems it decodes to a map if it cannot find a better representation but doesn't error
 	require.NotNil(t, i)
 }
@@ -741,4 +742,37 @@ func TestUnmarshalVariantCollectionErrors(t *testing.T) {
 	require.ErrorContains(t, Unmarshal(tables, 0, 1, &dst, sh, ""), "name not in schema")
 	delete(*tables, pm.Children["Metadata"].Path)
 	require.NoError(t, Unmarshal(tables, 0, 1, &dst, sh, ""))
+}
+
+// TestUnmarshalVariantIntoInterfaceWithMethods pins that a decoded value an interface cannot hold is an error, not a panic.
+func TestUnmarshalVariantIntoInterfaceWithMethods(t *testing.T) {
+	type plain struct {
+		V any `parquet:"name=v, type=VARIANT"`
+	}
+	type list struct {
+		L []any `parquet:"name=l, type=LIST, valuetype=VARIANT"`
+	}
+	type nested struct {
+		Group plain `parquet:"name=group"`
+	}
+	for name, tc := range map[string]struct {
+		row    any
+		target any
+	}{
+		"plain into an interface": {plain{"a"}, []struct{ V fmt.Stringer }{}},
+		"plain into a pointer":    {plain{"a"}, []struct{ V *fmt.Stringer }{}},
+		"list into interfaces":    {list{[]any{"a", "b"}}, []struct{ L []error }{}},
+		// The group's interface is reached with its VARIANT field still to go.
+		"group into an interface": {nested{plain{"a"}}, []struct{ Group error }{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sh, err := schema.NewSchemaHandlerFromStruct(reflect.New(reflect.TypeOf(tc.row)).Interface())
+			require.NoError(t, err)
+			tables, err := Marshal([]any{tc.row}, sh)
+			require.NoError(t, err)
+			dst := reflect.New(reflect.TypeOf(tc.target)).Interface()
+			require.NotPanics(t, func() { err = Unmarshal(tables, 0, 1, dst, sh, "") })
+			require.ErrorContains(t, err, "does not implement")
+		})
+	}
 }

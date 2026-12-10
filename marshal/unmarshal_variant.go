@@ -92,15 +92,19 @@ func isVariantNull(variant types.Variant) bool {
 	return len(variant.Value) == 0 || (len(variant.Value) == 1 && variant.Value[0] == 0 && len(variant.Metadata) == 0)
 }
 
-func setDecodedOrFallback(target reflect.Value, variant types.Variant) {
-	decoded, err := types.ConvertVariantValue(variant)
-	if err != nil {
-		target.Set(reflect.ValueOf(variant))
+func setDecodedOrFallback(target reflect.Value, variant types.Variant) error {
+	value := reflect.Zero(target.Type())
+	if decoded, err := types.ConvertVariantValue(variant); err != nil {
+		value = reflect.ValueOf(variant)
 	} else if decoded != nil {
-		target.Set(reflect.ValueOf(decoded))
-	} else {
-		target.Set(reflect.Zero(target.Type()))
+		value = reflect.ValueOf(decoded)
 	}
+	// An interface with methods takes only a value that has them, which decoded values do not.
+	if !value.Type().AssignableTo(target.Type()) {
+		return fmt.Errorf("VARIANT value of type %v does not implement %v", value.Type(), target.Type())
+	}
+	target.Set(value)
+	return nil
 }
 
 var variantType = reflect.TypeOf(types.Variant{})
@@ -111,8 +115,7 @@ func assignVariantDirect(po reflect.Value, variant types.Variant) error {
 		return nil
 	}
 	if po.Kind() == reflect.Interface && po.Type() != variantType {
-		setDecodedOrFallback(po, variant)
-		return nil
+		return setDecodedOrFallback(po, variant)
 	}
 	po.Set(reflect.ValueOf(variant))
 	return nil
@@ -127,8 +130,7 @@ func assignVariantPtr(po reflect.Value, variant types.Variant) error {
 		po.Set(reflect.New(po.Type().Elem()))
 	}
 	if po.Type().Elem().Kind() == reflect.Interface && po.Type().Elem() != variantType {
-		setDecodedOrFallback(po.Elem(), variant)
-		return nil
+		return setDecodedOrFallback(po.Elem(), variant)
 	}
 	po.Elem().Set(reflect.ValueOf(variant))
 	return nil
@@ -200,6 +202,10 @@ func navigateToVariantTarget(root reflect.Value, path []string, prefixIndex int,
 		case reflect.Interface:
 			if po.IsNil() {
 				if i == len(path)-1 {
+					// The VARIANT goes into this interface whole, so the interface must take a types.Variant.
+					if !variantType.AssignableTo(po.Type()) {
+						return po, fmt.Errorf("VARIANT value of type %v does not implement %v at path index %d", variantType, po.Type(), i)
+					}
 					po.Set(reflect.ValueOf(variant))
 					return po, nil
 				}

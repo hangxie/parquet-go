@@ -317,15 +317,23 @@ func setPrimitiveValue(po reflect.Value, val any) error {
 
 func (s *unmarshalState) processValue(root reflect.Value, prefixIndex int, tc *tableContext, rl, dl int32, val any) error {
 	po, index := root, prefixIndex
+	variant, isVariant := val.(types.Variant)
+	// Only a REPEATED VARIANT's own slice holds its values; any other slice at the path end is a target, which cannot take one.
+	container := tc.repeatedLeaf
 	for index < len(tc.path) {
 		if !po.IsValid() {
 			return fmt.Errorf("invalid reflect value encountered during unmarshal")
 		}
 
-		if index == len(tc.path)-1 && po.Kind() != reflect.Slice {
-			if variant, ok := val.(types.Variant); ok {
+		if isVariant && index == len(tc.path)-1 {
+			if !container {
 				return assignVariantToTarget(po, variant)
 			}
+			// Without a slice, each value of the column would overwrite the one before.
+			if po.Kind() != reflect.Slice {
+				return fmt.Errorf("repeated VARIANT needs a slice, not %v", po.Type())
+			}
+			container = false
 		}
 		var done bool
 		var err error
