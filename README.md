@@ -267,6 +267,14 @@ type Student struct {
 }
 ```
 
+Fields without a `parquet` tag are not written. A type that contains itself through tagged fields makes the writer or reader constructor return an error naming the type, since its schema would never end. Through v3.16.0 the constructor hung. The error comes when the schema would expand the type again:
+
+- a struct reached again through a pointer, LIST, MAP or another struct;
+- a VARIANT struct with tagged fields, which become its columns;
+- a named slice such as `type Tree []Tree`, written as a LIST or REPEATED field.
+
+A type written whole as one VARIANT is not expanded, so it may contain itself. So may a struct that refers to itself only through untagged fields, such as a `Parent *Node` without a tag.
+
 ### JSON Schema
 
 ```go
@@ -278,6 +286,8 @@ jsonSchema := `{
   ]
 }`
 ```
+
+A writer created without a schema takes one from `pw.SetSchemaHandlerFromJSON` before its first row. A schema the writer rejects, such as a BOOLEAN column with dictionary encoding, leaves its current schema in place, and the schema cannot change once rows are written. `WithColumnEncrypted` paths are resolved against each new schema, which must contain them. Through v3.16.0 a rejected schema was installed anyway, and a later change produced a footer that did not match the rows.
 
 Installing a schema with `pr.SetSchemaHandlerFromJSON` clears `pr.ObjType`. By default, the next `ReadByNumber` returns rows of an anonymous struct type, even when the new schema matches every field of the original named struct. To keep receiving rows of a compatible named type, set `pr.ObjType = reflect.TypeOf(MyStruct{})` after each replacement and before reading.
 

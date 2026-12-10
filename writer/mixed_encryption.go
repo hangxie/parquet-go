@@ -106,12 +106,13 @@ func (pw *ParquetWriter) validateEncryptionColumnKeys() error {
 	if last := pw.SchemaHandler.GetColumnNum() - 1; last > math.MaxInt16 {
 		return fmt.Errorf("column ordinal %d exceeds encryption limit %d", last, math.MaxInt16)
 	}
-	if len(pw.encryptionState.columnKeys) == 0 || pw.encryptionState.columnKeysFullPath {
+	// Options name external paths, so they are resolved again for every schema the writer is given.
+	if len(pw.encryptionState.columnKeyOptions) == 0 {
 		return nil
 	}
 	valid := pw.leafColumnFullInternalPaths()
-	normalized := make(map[string]EncryptionColumnKey, len(pw.encryptionState.columnKeys))
-	for path, entry := range pw.encryptionState.columnKeys {
+	normalized := make(map[string]EncryptionColumnKey, len(pw.encryptionState.columnKeyOptions))
+	for path, entry := range pw.encryptionState.columnKeyOptions {
 		fullPath, ok := pw.fullInternalOptionPath(path, valid)
 		if !ok {
 			return fmt.Errorf("WithColumnEncrypted: path %s does not match any schema column", columnpath.Format(common.StrToPath(path)))
@@ -119,7 +120,6 @@ func (pw *ParquetWriter) validateEncryptionColumnKeys() error {
 		normalized[fullPath] = entry
 	}
 	pw.encryptionState.columnKeys = normalized
-	pw.encryptionState.columnKeysFullPath = true
 	return nil
 }
 

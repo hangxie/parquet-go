@@ -813,3 +813,32 @@ func TestEncryptedWriterColumnOrdinalLimit(t *testing.T) {
 	pw.SchemaHandler.ValueColumns = pw.SchemaHandler.ValueColumns[:limit]
 	require.NoError(t, pw.validateEncryptionColumnKeys())
 }
+
+// TestColumnKeysFollowReplacedSchema pins that column keys are resolved against each schema set later, so a column keeps its key.
+func TestColumnKeysFollowReplacedSchema(t *testing.T) {
+	const first = `{"Tag": "name=first_root", "Fields": [{"Tag": "name=id, type=INT64"}, {"Tag": "name=name, type=BYTE_ARRAY"}]}`
+	// The same external columns under another root, with other Go names.
+	const second = `{"Tag": "name=second_root", "Fields": [{"Tag": "name=id, inname=Ident, type=INT64"}, {"Tag": "name=name, inname=Label, type=BYTE_ARRAY"}]}`
+	const missing = `{"Tag": "name=third_root", "Fields": [{"Tag": "name=id, type=INT64"}]}`
+	type row struct {
+		Ident int64
+		Label string
+	}
+	pw, _, err := createTestParquetWriter(nil,
+		WithFooterKey([]byte("0123456789abcdef")),
+		WithColumnEncrypted("name", ColumnKey([]byte("abcdef0123456789"), []byte("name-key"))),
+	)
+	require.NoError(t, err)
+	require.NoError(t, pw.SetSchemaHandlerFromJSON(first))
+	require.NoError(t, pw.SetSchemaHandlerFromJSON(second))
+	// A schema without the encrypted column is rejected, and the keys stay with the current schema.
+	require.ErrorContains(t, pw.SetSchemaHandlerFromJSON(missing), "WithColumnEncrypted: path name does not match any schema column")
+
+	require.NoError(t, pw.WriteWithContext(t.Context(), row{1, "alpha"}))
+	require.NoError(t, pw.WriteStopWithContext(t.Context()))
+	columns := pw.Footer.RowGroups[0].Columns
+	require.Len(t, columns, 2)
+	require.Equal(t, []string{"name"}, columns[1].MetaData.PathInSchema)
+	require.Equal(t, []byte("name-key"), columns[1].CryptoMetadata.GetENCRYPTION_WITH_COLUMN_KEY().GetKeyMetadata())
+	require.Nil(t, columns[0].CryptoMetadata, "the id column is not listed, so it is plaintext")
+}
