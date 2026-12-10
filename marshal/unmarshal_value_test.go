@@ -5,12 +5,14 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/parquet"
 	"github.com/hangxie/parquet-go/v3/schema"
+	"github.com/hangxie/parquet-go/v3/types"
 )
 
 func TestHandleOldListLeaf_Coverage(t *testing.T) {
@@ -348,6 +350,56 @@ func TestSetPrimitiveValuePlatformSizedRange(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, reflect.ValueOf(tc.value).Convert(tc.field).Interface(), dst.Interface())
+		})
+	}
+}
+
+// variantTree contains itself, so a VARIANT read into it must not step into its slices forever.
+type variantTree []variantTree
+
+// TestUnmarshalVariantTargetShape pins that a collection VARIANT is rejected when the Go type is one level too deep or too shallow.
+func TestUnmarshalVariantTargetShape(t *testing.T) {
+	type list struct {
+		L []any `parquet:"name=l, type=LIST, valuetype=VARIANT"`
+	}
+	type repeated struct {
+		V []any `parquet:"name=v, type=VARIANT, repetitiontype=REPEATED"`
+	}
+	type mapping struct {
+		M map[string]any `parquet:"name=m, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=VARIANT"`
+	}
+	values := []any{[]any{"a"}, "b"}
+	const tooDeep, tooShallow = "could not set variant value at path end", "repeated VARIANT needs a slice"
+	for name, tc := range map[string]struct {
+		row     any
+		target  any
+		wantErr string
+	}{
+		"list into a recursive slice":     {list{values}, []struct{ L variantTree }{}, tooDeep},
+		"list into slices":                {list{values}, []struct{ L [][]any }{}, tooDeep},
+		"repeated into a recursive slice": {repeated{values}, []struct{ V variantTree }{}, tooDeep},
+		"repeated into slices":            {repeated{values}, []struct{ V [][]any }{}, tooDeep},
+		"map into a recursive slice":      {mapping{map[string]any{"one": values}}, []struct{ M map[string]variantTree }{}, tooDeep},
+		"map into slices":                 {mapping{map[string]any{"one": values}}, []struct{ M map[string][]any }{}, tooDeep},
+		// Each element would overwrite the one before, keeping only the last.
+		"repeated into any":         {repeated{values}, []struct{ V any }{}, tooShallow},
+		"repeated into a pointer":   {repeated{values}, []struct{ V *any }{}, tooShallow},
+		"repeated into one variant": {repeated{values}, []struct{ V types.Variant }{}, tooShallow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sh, err := schema.NewSchemaHandlerFromStruct(reflect.New(reflect.TypeOf(tc.row)).Interface())
+			require.NoError(t, err)
+			tables, err := Marshal([]any{tc.row}, sh)
+			require.NoError(t, err)
+			dst := reflect.New(reflect.TypeOf(tc.target)).Interface()
+			done := make(chan error, 1)
+			go func() { done <- Unmarshal(tables, 0, 1, dst, sh, "") }()
+			select {
+			case err := <-done:
+				require.ErrorContains(t, err, tc.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("unmarshal did not return")
+			}
 		})
 	}
 }
