@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -462,4 +463,51 @@ func TestValidateOptionalFields_AcceptedRoundTrip(t *testing.T) {
 	rows := make([]row, len(in))
 	require.NoError(t, pr.ReadWithContext(ctx, &rows))
 	require.Equal(t, in, rows)
+}
+
+type (
+	variantTree    []variantTree
+	variantMap     map[string]variantMap
+	variantPointer *variantPointer
+	// variantSliceOfMaps reaches itself only through variantMapOfSlices.
+	variantSliceOfMaps []variantMapOfSlices
+	variantMapOfSlices map[string]variantSliceOfMaps
+)
+
+// TestValidateOptionalFieldsRecursiveVariant pins that a recursive type the schema writes whole, as a VARIANT, does not loop the check.
+func TestValidateOptionalFieldsRecursiveVariant(t *testing.T) {
+	for name, obj := range map[string]any{
+		"slice": new(struct {
+			V variantTree `parquet:"name=v, type=VARIANT"`
+		}),
+		"map": new(struct {
+			V variantMap `parquet:"name=v, type=VARIANT"`
+		}),
+		"pointer": new(struct {
+			V variantPointer `parquet:"name=v, type=VARIANT"`
+		}),
+		"indirect": new(struct {
+			V variantSliceOfMaps `parquet:"name=v, type=VARIANT"`
+		}),
+		"list of variants": new(struct {
+			V variantTree `parquet:"name=v, type=LIST, valuetype=VARIANT"`
+		}),
+		"map of variants": new(struct {
+			V variantMap `parquet:"name=v, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=VARIANT"`
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := createTestParquetWriter(obj, WithNP(1))
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("writer construction did not return")
+			}
+		})
+	}
 }

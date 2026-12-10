@@ -133,6 +133,17 @@ func TestNewParquetWriter_InvalidStructInput(t *testing.T) {
 	require.Contains(t, err.Error(), "build schema handler")
 }
 
+// recursiveRow contains itself through a tagged field, so its schema would never end.
+type recursiveRow struct {
+	Value int32         `parquet:"name=value, type=INT32"`
+	Next  *recursiveRow `parquet:"name=next"`
+}
+
+func TestNewParquetWriter_RecursiveStruct(t *testing.T) {
+	_, err := NewParquetWriterWithContext(t.Context(), writerfile.NewWriterFile(new(bytes.Buffer)), new(recursiveRow), WithNP(1))
+	require.ErrorContains(t, err, "recursive type writer.recursiveRow")
+}
+
 func TestNewParquetWriterMalformedSchemaList(t *testing.T) {
 	tests := []struct {
 		name     string

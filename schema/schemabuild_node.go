@@ -19,6 +19,19 @@ func parseStructFieldTag(tag string) (*common.Tag, error) {
 	return info, nil
 }
 
+// variantUsesStruct reports a VARIANT whose Go struct has tagged fields, which become its columns.
+func variantUsesStruct(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := 0; i < t.NumField(); i++ {
+		if t.Field(i).Tag.Get("parquet") != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Create schema handler from a object
 func createVariantSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.SchemaElement, infos *[]*common.Tag) error {
 	// VARIANT is a GROUP with two required BYTE_ARRAY children: Metadata and Value
@@ -43,17 +56,7 @@ func createVariantSchema(item *Item, stack *[]*Item, schemaElements *[]*parquet.
 	common.DeepCopy(item.Info, newInfo)
 	*infos = append(*infos, newInfo)
 
-	useStruct := false
-	if item.GoType.Kind() == reflect.Struct {
-		for i := 0; i < item.GoType.NumField(); i++ {
-			if item.GoType.Field(i).Tag.Get("parquet") != "" {
-				useStruct = true
-				break
-			}
-		}
-	}
-
-	if useStruct {
+	if variantUsesStruct(item.GoType) {
 		numField := int32(item.GoType.NumField())
 		schema.NumChildren = &numField
 		for i := int(numField - 1); i >= 0; i-- {

@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/hangxie/parquet-go/v3/common"
@@ -13,6 +14,21 @@ import (
 type Item struct {
 	GoType reflect.Type
 	Info   *common.Tag
+}
+
+// expandsGoType reports an item whose Go fields or elements become further schema items, rather than one column or a whole VARIANT.
+func expandsGoType(item *Item) bool {
+	if item.Info.Type == "VARIANT" {
+		return variantUsesStruct(item.GoType)
+	}
+	switch item.GoType.Kind() {
+	case reflect.Struct, reflect.Map:
+		return true
+	case reflect.Slice:
+		binary := item.Info.Type == "BYTE_ARRAY" || item.Info.Type == "FIXED_LEN_BYTE_ARRAY" || item.Info.Type == "INT96"
+		return item.Info.RepetitionType == parquet.FieldRepetitionType_REPEATED || !binary
+	}
+	return false
 }
 
 func NewItem() *Item {
@@ -30,6 +46,44 @@ func NewSchemaHandlerFromStruct(obj any) (sh *SchemaHandler, err error) {
 	return newSchemaHandlerFromStruct(objType.Elem())
 }
 
+// enterItem returns the types enclosing item's children, or an error when item's type already encloses it.
+func enterItem(path []reflect.Type, item *Item) ([]reflect.Type, error) {
+	// A type written whole, as a leaf or a VARIANT, has no Go fields or elements to recurse into.
+	if !expandsGoType(item) {
+		return path, nil
+	}
+	if slices.Contains(path, item.GoType) {
+		return nil, fmt.Errorf("field [%s]: recursive type %v", item.Info.InName, item.GoType)
+	}
+	return append(path[:len(path):len(path)], item.GoType), nil
+}
+
+// expandItem adds item's schema elements and pushes the items it contains onto stack.
+func expandItem(item *Item, stack *[]*Item, schemaElements *[]*parquet.SchemaElement, infos *[]*common.Tag) error {
+	switch {
+	case item.Info.Type == "VARIANT":
+		if err := createVariantSchema(item, stack, schemaElements, infos); err != nil {
+			return fmt.Errorf("create variant schema for %s: %w", item.Info.InName, err)
+		}
+	case !expandsGoType(item):
+		return createLeafSchema(item, schemaElements, infos)
+	case item.GoType.Kind() == reflect.Struct:
+		if err := createStructSchema(item, stack, schemaElements, infos); err != nil {
+			return fmt.Errorf("create struct schema for %s: %w", item.Info.InName, err)
+		}
+	case item.GoType.Kind() == reflect.Map:
+		createMapSchema(item, stack, schemaElements, infos)
+	case item.Info.RepetitionType == parquet.FieldRepetitionType_REPEATED:
+		newItem := NewItem()
+		newItem.Info = item.Info
+		newItem.GoType = item.GoType.Elem()
+		*stack = append(*stack, newItem)
+	default:
+		createListSchema(item, stack, schemaElements, infos)
+	}
+	return nil
+}
+
 func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 	item := NewItem()
 	item.GoType = ot
@@ -41,35 +95,23 @@ func newSchemaHandlerFromStruct(ot reflect.Type) (*SchemaHandler, error) {
 	stack[0] = item
 	schemaElements := make([]*parquet.SchemaElement, 0)
 	infos := make([]*common.Tag, 0)
+	// enclosing[i] holds the types expanded around stack[i], so a type that contains itself is caught.
+	enclosing := make([][]reflect.Type, 1)
 
 	for len(stack) > 0 {
 		ln := len(stack)
 		item = stack[ln-1]
-		stack = stack[:ln-1]
-
-		if item.Info.Type == "VARIANT" {
-			if err := createVariantSchema(item, &stack, &schemaElements, &infos); err != nil {
-				return nil, fmt.Errorf("create variant schema for %s: %w", item.Info.InName, err)
-			}
-		} else if item.GoType.Kind() == reflect.Struct {
-			if err := createStructSchema(item, &stack, &schemaElements, &infos); err != nil {
-				return nil, fmt.Errorf("create struct schema for %s: %w", item.Info.InName, err)
-			}
-		} else if item.GoType.Kind() == reflect.Slice &&
-			item.Info.Type != "BYTE_ARRAY" && item.Info.Type != "FIXED_LEN_BYTE_ARRAY" && item.Info.Type != "INT96" &&
-			item.Info.RepetitionType != parquet.FieldRepetitionType_REPEATED {
-			createListSchema(item, &stack, &schemaElements, &infos)
-		} else if item.GoType.Kind() == reflect.Slice &&
-			item.Info.RepetitionType == parquet.FieldRepetitionType_REPEATED {
-			newItem := NewItem()
-			newItem.Info = item.Info
-			newItem.GoType = item.GoType.Elem()
-			stack = append(stack, newItem)
-
-		} else if item.GoType.Kind() == reflect.Map {
-			createMapSchema(item, &stack, &schemaElements, &infos)
-		} else if err := createLeafSchema(item, &schemaElements, &infos); err != nil {
+		path, err := enterItem(enclosing[ln-1], item)
+		if err != nil {
 			return nil, err
+		}
+		stack, enclosing = stack[:ln-1], enclosing[:ln-1]
+		pending := len(stack)
+		if err := expandItem(item, &stack, &schemaElements, &infos); err != nil {
+			return nil, err
+		}
+		for range len(stack) - pending {
+			enclosing = append(enclosing, path)
 		}
 	}
 

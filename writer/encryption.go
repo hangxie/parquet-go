@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/apache/thrift/lib/go/thrift"
@@ -20,15 +21,15 @@ import (
 const maxEncryptedDataPages = math.MaxInt16 + 1
 
 type encryptionState struct {
-	algorithm          EncryptionAlgorithm
-	footerKey          []byte
-	footerKeyMetadata  []byte
-	columnKeys         map[string]EncryptionColumnKey
-	columnKeysFullPath bool
-	aadPrefix          []byte
-	aadFileUnique      []byte
-	supplyAADPrefix    bool
-	plaintextFooter    bool
+	algorithm         EncryptionAlgorithm
+	footerKey         []byte
+	footerKeyMetadata []byte
+	columnKeys        map[string]EncryptionColumnKey // by full internal path once a schema is set
+	columnKeyOptions  map[string]EncryptionColumnKey // by the external paths the options named
+	aadPrefix         []byte
+	aadFileUnique     []byte
+	supplyAADPrefix   bool
+	plaintextFooter   bool
 }
 
 func newEncryptionState(config EncryptionConfig) (*encryptionState, error) {
@@ -78,6 +79,7 @@ func newEncryptionState(config EncryptionConfig) (*encryptionState, error) {
 		}
 		state.columnKeys[path] = resolved
 	}
+	state.columnKeyOptions = maps.Clone(state.columnKeys)
 	return state, nil
 }
 

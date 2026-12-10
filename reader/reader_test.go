@@ -669,6 +669,21 @@ func TestColumnBufferType_ReadPage_NilChecks(t *testing.T) {
 	}
 }
 
+// recursiveRow contains itself through a tagged field, so its schema would never end.
+type recursiveRow struct {
+	Value int32         `parquet:"name=value, type=INT32"`
+	Next  *recursiveRow `parquet:"name=next"`
+}
+
+func TestNewParquetReader_RecursiveStruct(t *testing.T) {
+	type row struct {
+		Value int32 `parquet:"name=value, type=INT32"`
+	}
+	data := writeFooterTestParquet(t, new(row), row{1})
+	_, err := NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(data), new(recursiveRow), WithNP(1))
+	require.ErrorContains(t, err, "recursive type reader.recursiveRow")
+}
+
 func TestNewParquetReader_WithOptions(t *testing.T) {
 	// Create a simple parquet file buffer using the existing pattern
 	var buf bytes.Buffer

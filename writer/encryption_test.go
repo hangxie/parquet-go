@@ -732,10 +732,9 @@ func TestEncryptionPathHelpersWithoutGeneratedSchema(t *testing.T) {
 		require.Equal(t, []string{"missing"}, pw.columnExternalPath([]string{"missing"}))
 
 		pw.encryptionState = &encryptionState{
-			columnKeys: map[string]EncryptionColumnKey{
-				fullInternal: {Key: []byte("abcdef0123456789")},
+			columnKeyOptions: map[string]EncryptionColumnKey{
+				"name": {Key: []byte("abcdef0123456789")},
 			},
-			columnKeysFullPath: true,
 		}
 		require.NoError(t, pw.validateEncryptionColumnKeys())
 		entry, ok := pw.lookupConfiguredColumn([]string{"name"})

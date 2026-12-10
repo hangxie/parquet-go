@@ -463,6 +463,152 @@ func TestNewSchemaHandlerFromStruct_SelfPointer(t *testing.T) {
 	}
 }
 
+type (
+	recursivePointer struct {
+		Value int32             `parquet:"name=value, type=INT32"`
+		Next  *recursivePointer `parquet:"name=next"`
+	}
+	recursiveList struct {
+		Children []recursiveList `parquet:"name=children, type=LIST"`
+	}
+	recursiveRepeated struct {
+		Children []recursiveRepeated `parquet:"name=children, repetitiontype=REPEATED"`
+	}
+	recursiveMap struct {
+		Children map[string]recursiveMap `parquet:"name=children, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8"`
+	}
+	recursiveOuter struct {
+		Inner recursiveInner `parquet:"name=inner"`
+	}
+	recursiveInner struct {
+		Outer *recursiveOuter `parquet:"name=outer"`
+	}
+	// untaggedRecursion refers back to itself only through a field the schema leaves out.
+	untaggedRecursion struct {
+		Value  int32 `parquet:"name=value, type=INT32"`
+		Parent *untaggedRecursion
+	}
+	repeatedSibling struct {
+		Value int32 `parquet:"name=value, type=INT32"`
+	}
+	// recursiveVariant reaches itself through a VARIANT field, whose struct fields are expanded too.
+	recursiveVariant struct {
+		Value int32             `parquet:"name=value, type=INT32"`
+		Next  *recursiveVariant `parquet:"name=next, type=VARIANT"`
+	}
+	recursiveSlice       []recursiveSlice
+	recursiveRepeatedSet []recursiveRepeatedSet
+	recursiveNamedMap    map[string]recursiveNamedMap
+	// untaggedNode has no tagged fields, so as a VARIANT it is written whole.
+	untaggedNode struct {
+		Next *untaggedNode
+	}
+	// The indirect types below reach themselves only through other types.
+	indirectListA struct {
+		Bs []indirectListB `parquet:"name=bs, type=LIST"`
+	}
+	indirectListB struct {
+		M map[string]indirectListA `parquet:"name=m, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8"`
+	}
+	indirectSliceA []indirectSliceB
+	indirectSliceB []indirectSliceA
+	indirectThreeA struct {
+		B indirectThreeB `parquet:"name=b"`
+	}
+	indirectThreeB struct {
+		C []indirectThreeC `parquet:"name=c, repetitiontype=REPEATED"`
+	}
+	indirectThreeC struct {
+		A *indirectThreeA `parquet:"name=a"`
+	}
+	indirectVariantA struct {
+		V *indirectVariantB `parquet:"name=v, type=VARIANT"`
+	}
+	indirectVariantB struct {
+		Value int32             `parquet:"name=value, type=INT32"`
+		Back  *indirectVariantA `parquet:"name=back"`
+	}
+	indirectWholeA struct {
+		V indirectWholeB `parquet:"name=v, type=VARIANT"`
+	}
+	// indirectWholeB has no tagged fields, so as a VARIANT it is written whole.
+	indirectWholeB struct {
+		Back *indirectWholeA
+	}
+)
+
+// TestNewSchemaHandlerFromStruct_RecursiveType pins that a struct type containing itself is reported instead of expanded forever.
+func TestNewSchemaHandlerFromStruct_RecursiveType(t *testing.T) {
+	for name, tc := range map[string]struct {
+		obj     any
+		wantErr string
+	}{
+		"pointer":         {new(recursivePointer), "recursive type schema.recursivePointer"},
+		"list element":    {new(recursiveList), "recursive type schema.recursiveList"},
+		"repeated":        {new(recursiveRepeated), "recursive type schema.recursiveRepeated"},
+		"map value":       {new(recursiveMap), "recursive type schema.recursiveMap"},
+		"through another": {new(recursiveOuter), "recursive type schema.recursiveOuter"},
+		"variant struct":  {new(recursiveVariant), "recursive type schema.recursiveVariant"},
+		"named slice": {new(struct {
+			T recursiveSlice `parquet:"name=t, type=LIST"`
+		}), "recursive type schema.recursiveSlice"},
+		"named repeated slice": {new(struct {
+			R recursiveRepeatedSet `parquet:"name=r, type=INT32, repetitiontype=REPEATED"`
+		}), "recursive type schema.recursiveRepeatedSet"},
+		"indirect through LIST and MAP": {new(indirectListA), "field [Value]: recursive type schema.indirectListA"},
+		"indirect named slices": {new(struct {
+			T indirectSliceA `parquet:"name=t, type=LIST"`
+		}), "field [Element]: recursive type schema.indirectSliceA"},
+		"indirect through three types":      {new(indirectThreeA), "field [A]: recursive type schema.indirectThreeA"},
+		"indirect through a variant struct": {new(indirectVariantA), "field [Back]: recursive type schema.indirectVariantA"},
+		"indirect through a whole variant":  {new(indirectWholeA), ""},
+		"list of variants": {new(struct {
+			T recursiveSlice `parquet:"name=t, type=LIST, valuetype=VARIANT"`
+		}), ""},
+		"map of variants": {new(struct {
+			M recursiveNamedMap `parquet:"name=m, type=MAP, keytype=BYTE_ARRAY, keyconvertedtype=UTF8, valuetype=VARIANT"`
+		}), ""},
+		"variant of an untagged struct": {new(struct {
+			V untaggedNode `parquet:"name=v, type=VARIANT"`
+		}), ""},
+		"variant of a string": {new(struct {
+			V string `parquet:"name=v, type=VARIANT"`
+		}), ""},
+		"untagged field": {new(untaggedRecursion), ""},
+		"same type twice": {new(struct {
+			A repeatedSibling  `parquet:"name=a"`
+			B *repeatedSibling `parquet:"name=b"`
+		}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := NewSchemaHandlerFromStruct(tc.obj)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if tc.wantErr == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("schema construction did not return")
+			}
+		})
+	}
+}
+
+// itemsByValue compiles only while schema.Item stays comparable, as callers may use it as a map key.
+var itemsByValue = map[Item]int{{GoType: reflect.TypeOf(0), Info: nil}: 1}
+
+// TestItemShape pins the two-field shape of schema.Item that unkeyed literals rely on.
+func TestItemShape(t *testing.T) {
+	require.Equal(t, 2, reflect.TypeOf(Item{}).NumField())
+	require.Len(t, itemsByValue, 1)
+}
+
 // TestNewSchemaHandlerFromStruct_PlatformSizedIntegers pins that int, uint and uintptr build a column wherever another integer kind would.
 func TestNewSchemaHandlerFromStruct_PlatformSizedIntegers(t *testing.T) {
 	type count int

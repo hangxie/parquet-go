@@ -129,7 +129,7 @@ func TestWriteStopWithContextCanceledFinalizesFile(t *testing.T) {
 	pr, err := reader.NewParquetReader(buffer.NewBufferReaderFromBytes(file.Bytes()), new(row), reader.WithNP(1))
 	require.NoError(t, err)
 	//nolint:staticcheck
-	defer func() { require.NoError(t, pr.ReadStop()) }()
+	defer func() { require.NoError(t, pr.ReadStopWithContext(t.Context())) }()
 	rows := make([]row, 1)
 	//nolint:staticcheck
 	require.NoError(t, pr.Read(&rows))
@@ -410,6 +410,59 @@ func TestParquetWriter(t *testing.T) {
 		pw, err := NewParquetWriter(&invalidFileWriter{}, new(test), WithNP(1))
 		require.Nil(t, pw)
 		require.ErrorIs(t, err, errWrite)
+	})
+}
+
+func TestSetSchemaHandlerFromJSONLeavesWriterOnError(t *testing.T) {
+	const kept = `{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=x, type=INT64, bloomfilter=true"}]}`
+	for name, tc := range map[string]struct {
+		schema  string
+		wantErr string
+	}{
+		"boolean dictionary":    {`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=flag, type=BOOLEAN, encoding=PLAIN_DICTIONARY"}]}`, "dictionary encoding is not supported for BOOLEAN"},
+		"bad compression level": {`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=s, type=BYTE_ARRAY, compression=GZIP:99"}]}`, "build column compressors"},
+		"bad bloom filter size": {`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=other, type=INT64, bloomfilter=true, bloomfiltersize=1"}]}`, "bloomfiltersize 1 is out of valid range"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			pw, err := NewJSONWriterFromWriter(kept, &buf, WithNP(1))
+			require.NoError(t, err)
+			handler, footerSchema, filters := pw.SchemaHandler, append([]*parquet.SchemaElement(nil), pw.Footer.Schema...), pw.bloomFilters
+			// A caller may hold the footer schema, so a rejected schema must not be written into its array.
+			held := pw.Footer.Schema
+
+			require.ErrorContains(t, pw.SetSchemaHandlerFromJSON(tc.schema), tc.wantErr)
+			require.Same(t, handler, pw.SchemaHandler)
+			require.Equal(t, footerSchema, pw.Footer.Schema)
+			require.Equal(t, footerSchema, held)
+			require.Equal(t, filters, pw.bloomFilters)
+
+			require.NoError(t, pw.Write(`{"x": 7}`))
+			require.NoError(t, pw.WriteStop())
+			pr, err := reader.NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(buf.Bytes()), nil, reader.WithNP(1))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, pr.ReadStopWithContext(t.Context())) }()
+			require.Equal(t, "x", pr.Footer.Schema[1].Name)
+			require.Equal(t, parquet.Type_INT64, pr.Footer.Schema[1].GetType())
+			require.NotNil(t, pr.Footer.RowGroups[0].Columns[0].MetaData.BloomFilterOffset)
+			rows, err := pr.ReadByNumberWithContext(t.Context(), 1)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+		})
+	}
+
+	t.Run("after rows were written", func(t *testing.T) {
+		var buf bytes.Buffer
+		pw, err := NewJSONWriterFromWriter(kept, &buf, WithNP(1))
+		require.NoError(t, err)
+		require.NoError(t, pw.Write(`{"x": 7}`))
+		require.ErrorContains(t, pw.SetSchemaHandlerFromJSON(`{"Tag": "name=parquet_go_root", "Fields": [{"Tag": "name=y, type=INT32"}]}`), "after rows were written")
+		require.NoError(t, pw.WriteStop())
+		pr, err := reader.NewParquetReaderWithContext(t.Context(), buffer.NewBufferReaderFromBytes(buf.Bytes()), nil, reader.WithNP(1))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, pr.ReadStopWithContext(t.Context())) }()
+		require.Equal(t, parquet.Type_INT64, pr.Footer.Schema[1].GetType())
+		require.Equal(t, int64(1), pr.GetNumRows())
 	})
 }
 

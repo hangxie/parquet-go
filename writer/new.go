@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 
 	"github.com/hangxie/parquet-go/v3/common"
 	"github.com/hangxie/parquet-go/v3/internal/compress"
@@ -246,7 +247,8 @@ func (pw *ParquetWriter) start() error {
 // initSchema configures the footer and writer options that depend on the schema.
 func (pw *ParquetWriter) initSchema() error {
 	if pw.SchemaHandler != nil {
-		pw.Footer.Schema = append(pw.Footer.Schema[:0], pw.SchemaHandler.SchemaElements...)
+		// A fresh slice, so a caller holding the previous footer schema never sees a rejected one.
+		pw.Footer.Schema = slices.Clone(pw.SchemaHandler.SchemaElements)
 	}
 	if err := pw.validateSchemaForWrite(); err != nil {
 		return fmt.Errorf("validate schema: %w", err)

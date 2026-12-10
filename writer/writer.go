@@ -109,12 +109,32 @@ func (pw *ParquetWriter) write(p []byte) (int, error) {
 	return source.WriteWithContext(pw.context(), pw.PFile, p)
 }
 
+// SetSchemaHandlerFromJSON replaces the schema before any row is written; a rejected schema leaves the writer unchanged.
 func (pw *ParquetWriter) SetSchemaHandlerFromJSON(jsonSchema string) error {
-	var err error
-	if pw.SchemaHandler, err = schema.NewSchemaHandlerFromJSON(jsonSchema); err != nil {
+	// Row groups and buffered pages were laid out for the current schema, so the footer could not describe them.
+	if len(pw.objs) > 0 || len(pw.pagesMapBuf) > 0 || pw.numRows > 0 || (pw.Footer != nil && len(pw.Footer.RowGroups) > 0) {
+		return fmt.Errorf("set schema: cannot change the schema after rows were written")
+	}
+	sh, err := schema.NewSchemaHandlerFromJSON(jsonSchema)
+	if err != nil {
 		return fmt.Errorf("parse JSON schema: %w", err)
 	}
-	return pw.initSchema()
+	handler, compressors, filters, validated := pw.SchemaHandler, pw.columnCompressors, pw.bloomFilters, pw.encodingsValidated
+	footerSchema := pw.Footer.Schema
+	var columnKeys map[string]EncryptionColumnKey
+	if pw.encryptionState != nil {
+		columnKeys = pw.encryptionState.columnKeys
+	}
+	pw.SchemaHandler = sh
+	if err := pw.initSchema(); err != nil {
+		pw.SchemaHandler, pw.columnCompressors, pw.bloomFilters, pw.encodingsValidated = handler, compressors, filters, validated
+		pw.Footer.Schema = footerSchema
+		if pw.encryptionState != nil {
+			pw.encryptionState.columnKeys = columnKeys
+		}
+		return err
+	}
+	return nil
 }
 
 // Rename schema name to exname in tags
