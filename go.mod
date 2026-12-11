@@ -1,6 +1,6 @@
 module github.com/hangxie/parquet-go/v3
 
-go 1.25.0
+go 1.26.0
 
 require (
 	cloud.google.com/go/storage v1.68.0
@@ -22,11 +22,11 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/ncw/swift v1.0.53
 	github.com/pierrec/lz4/v4 v4.1.34
-	github.com/spf13/afero v1.15.0
+	github.com/spf13/afero v1.16.1
 	github.com/stretchr/testify v1.12.1
 	go.mongodb.org/mongo-driver/v2 v2.10.1
 	gocloud.dev v0.46.0
-	golang.org/x/sync v0.22.0
+	golang.org/x/sync v0.23.0
 	google.golang.org/api v0.298.0
 )
 
@@ -101,7 +101,7 @@ require (
 	golang.org/x/net v0.58.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/text v0.42.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	google.golang.org/genproto v0.0.0-20260819154853-08b0e4226688 // indirect
