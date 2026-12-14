@@ -72,7 +72,9 @@ func (s *azBlobWriter) Write(p []byte) (n int, err error) {
 
 	bytesWritten, writeError := s.pipeWriter.Write(p)
 	if writeError != nil {
-		s.pipeWriter.CloseWithError(err)
+		// Close the pipe with the error that ended the upload, not with the
+		// nil named return, so later writes and Close still name the cause.
+		s.pipeWriter.CloseWithError(writeError)
 		return 0, writeError
 	}
 
@@ -112,7 +114,8 @@ func (s *azBlobWriter) CreateContext(ctx context.Context, URL string) (source.Pa
 	} else {
 		var err error
 		if u, err = url.Parse(URL); err != nil {
-			return s, fmt.Errorf("parse url: %w", err)
+			// Nothing was created, so there is no writer to hand back.
+			return nil, fmt.Errorf("parse url: %w", err)
 		}
 	}
 

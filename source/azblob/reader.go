@@ -153,7 +153,9 @@ func (s *azBlobReader) OpenContext(ctx context.Context, URL string) (source.Parq
 	} else {
 		var err error
 		if u, err = url.Parse(URL); err != nil {
-			return s, err
+			// Nothing was opened, so there is no file to hand back with the
+			// error: the caller only tested err, not the receiver.
+			return nil, err
 		}
 	}
 	props, err := s.blockBlobClient.GetProperties(ctx, nil)
