@@ -624,3 +624,12 @@ func TestAzBlobWriter_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestAzBlobWriter_CreateContextBadURLReturnsNil(t *testing.T) {
+	// A URL that cannot be parsed creates nothing, so there is no writer to
+	// hand back with the error.
+	w := &azBlobWriter{azBlockBlob: azBlockBlob{ctx: context.Background()}}
+	pf, err := w.CreateContext(context.Background(), "://bad url")
+	require.Error(t, err)
+	require.Nil(t, pf)
+}
