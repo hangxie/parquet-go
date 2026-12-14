@@ -45,6 +45,10 @@ After a handle releases its reference to an internally created client, `Open` an
 
 A written object appears only when the writer's `Close` commits the upload, so upload errors such as a missing bucket surface at `Close`, and canceling the writer's context before `Close` leaves no object behind. See [example/gcs](../example/gcs) for a round trip.
 
+## Azure Blob Storage
+
+`azblob.NewAzBlobFileReader` and `azblob.NewAzBlobFileWriter` accept either a connection string or a blob URL. Handles returned by `Open`, `Clone`, or `Create` own independent upload and download pipes, so closing one does not affect another. A malformed blob URL returns an error and no file handle: an `Open` or `Create` that fails this way must not be used as a source or a writer. A write that fails on the pipe closes it with that write's error, so the cause still surfaces on `Close` and on later writes.
+
 ## HTTP
 
 - Request errors omit the username, password, query string (including S3 signatures and session tokens), and fragment from the displayed URL. An unparseable URL appears as `<redacted>`.

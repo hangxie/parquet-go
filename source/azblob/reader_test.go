@@ -257,6 +257,15 @@ func TestAzBlobReader_Clone(t *testing.T) {
 	})
 }
 
+func TestAzBlobReader_OpenContextBadURLReturnsNil(t *testing.T) {
+	// A URL that cannot be parsed opens nothing, so a caller that ignores the
+	// error must not get a receiver it can write to.
+	r := &azBlobReader{azBlockBlob: azBlockBlob{ctx: context.Background()}}
+	pf, err := r.OpenContext(context.Background(), "://bad url")
+	require.Error(t, err)
+	require.Nil(t, pf)
+}
+
 func TestAzBlobReaderCloneContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
