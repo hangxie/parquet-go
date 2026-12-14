@@ -62,3 +62,19 @@ func TestAzBlobReader_Read_NilClient(t *testing.T) {
 	_, err := r.Read(buf)
 	require.ErrorIs(t, err, errReadNotOpened)
 }
+
+// A URL that cannot be parsed opens nothing, so a caller that ignores the
+// error must not get a receiver it can write to.
+func TestAzBlobReader_OpenContextBadURLReturnsNil(t *testing.T) {
+	r := &azBlobReader{azBlockBlob: azBlockBlob{ctx: context.Background()}}
+	pf, err := r.OpenContext(context.Background(), "://bad url")
+	require.Error(t, err)
+	require.Nil(t, pf)
+}
+
+func TestAzBlobWriter_CreateContextBadURLReturnsNil(t *testing.T) {
+	w := &azBlobWriter{azBlockBlob: azBlockBlob{ctx: context.Background()}}
+	pf, err := w.CreateContext(context.Background(), "://bad url")
+	require.Error(t, err)
+	require.Nil(t, pf)
+}
