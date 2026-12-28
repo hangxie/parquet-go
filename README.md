@@ -1,6 +1,6 @@
 # parquet-go/v3
 
-> **Archive notice.** Maintenance of parquet-go v3 has ended, and this repository is being archived. All new features and bug fixes will go to [parquet-tools/parquet](https://github.com/parquet-tools/parquet). Please open issues and pull requests there.
+> **Archive notice.** Maintenance of parquet-go v3 has ended, and this repository is archived. Its successor is [parquet-tools/parquet-go](https://github.com/parquet-tools/parquet-go), module `github.com/parquet-tools/parquet-go`, which gets all new features and bug fixes. Please open issues and pull requests there.
 >
 > At the time of archival, the only public importers that pkg.go.dev lists for the v3 `parquet` package are in the maintainer’s `parquet-browser` and `parquet-tools` repositories. [View known importers on pkg.go.dev](https://pkg.go.dev/github.com/hangxie/parquet-go/v3/parquet?tab=importedby).
 

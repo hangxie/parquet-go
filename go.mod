@@ -1,3 +1,4 @@
+// Deprecated: use github.com/parquet-tools/parquet-go instead.
 module github.com/hangxie/parquet-go/v3
 
 go 1.25.0
